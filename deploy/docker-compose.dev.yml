@@ -1,0 +1,17 @@
+# Optional: PostgreSQL for development via Docker (alternative to `npm run db:start`).
+# Production on the Master Host uses native Windows services (decision D02) — see DEPLOYMENT.md.
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: saadawy_erp
+      TZ: Africa/Cairo
+    ports:
+      - "5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./init-test-db.sql:/docker-entrypoint-initdb.d/init-test-db.sql:ro
+volumes:
+  pgdata:

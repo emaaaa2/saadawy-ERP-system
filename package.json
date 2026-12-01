@@ -1,0 +1,36 @@
+{
+  "name": "saadawy-erp-system",
+  "version": "0.1.0",
+  "private": true,
+  "description": "SAADAWY ERP & POS",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "db:start": "node scripts/dev-db.mjs",
+    "db:validate": "prisma validate",
+    "db:format": "prisma format",
+    "db:generate": "prisma generate",
+    "db:migrate": "prisma migrate dev",
+    "db:deploy": "prisma migrate deploy",
+    "dev:api": "npm run dev -w @saadawy/api",
+    "dev:web": "npm run dev -w @saadawy/web",
+    "build": "npm run build -w @saadawy/shared && npm run build -w @saadawy/api && npm run build -w @saadawy/web",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "test:db": "vitest run --config tests/db/vitest.config.ts"
+  },
+  "prisma": {
+    "schema": "prisma/schema.prisma"
+  },
+  "devDependencies": {
+    "@prisma/client": "^6.19.3",
+    "embedded-postgres": "^17.12.0-beta.19",
+    "prisma": "^6",
+    "vitest": "^3.2.7"
+  }
+}

@@ -1,0 +1,24 @@
+@import 'tailwindcss';
+
+/* Dark mode is driven by the .dark class on <html> (user preference), not only the OS setting. */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* SAADAWY brand tokens — editable from Settings later (R04). System fonts only: the app must work offline. */
+@theme {
+  --font-sans: 'Segoe UI', Tahoma, 'Noto Sans Arabic', Arial, sans-serif;
+  --color-brand-50: #fdf2f6;
+  --color-brand-100: #fbe4ee;
+  --color-brand-500: #c2417a;
+  --color-brand-600: #a83266;
+  --color-brand-700: #8a2853;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  @apply bg-slate-50 text-slate-900 antialiased dark:bg-slate-950 dark:text-slate-100;
+}
