@@ -704,6 +704,24 @@ model InventoryMovement {
   @@map("inventory_movements")
 }
 
+// Header document for manual stock changes (damage, loss, expiry write-off, +/- adjustment).
+// The quantities themselves live in inventory_movements (refType = 'ADJUSTMENT', refId = this id).
+model InventoryAdjustment {
+  id             String       @id @default(uuid(7)) @db.Uuid
+  number         String       @unique // ADJ-01-000001
+  branchId       String       @db.Uuid
+  locationId     String       @db.Uuid
+  type           MovementType // DAMAGE | LOSS | EXPIRED | ADJUSTMENT
+  reason         String
+  totalCost      Decimal      @db.Decimal(14, 2) // signed: + gain, − loss
+  journalEntryId String?      @db.Uuid
+  createdById    String       @db.Uuid
+  createdAt      DateTime     @default(now()) @db.Timestamptz(3)
+
+  @@index([branchId, createdAt])
+  @@map("inventory_adjustments")
+}
+
 model StockReservation {
   id         String            @id @default(uuid(7)) @db.Uuid
   variantId  String            @db.Uuid

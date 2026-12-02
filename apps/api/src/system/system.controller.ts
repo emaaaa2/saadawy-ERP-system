@@ -1,4 +1,4 @@
-import { Controller, Get, Module } from '@nestjs/common';
+import { Controller, Get } from '@nestjs/common';
 import { APP_DEFAULTS } from '@saadawy/shared';
 import { PrismaService } from '../prisma/prisma.service';
 
@@ -32,5 +32,3 @@ export class SystemController {
   }
 }
 
-@Module({ controllers: [SystemController] })
-export class SystemModule {}

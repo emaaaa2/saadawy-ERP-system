@@ -1,120 +1,80 @@
 import { useQuery } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { apiGet, type HealthResponse } from './api';
-import { applyLocale, formatDateTime, type Locale } from './i18n';
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router';
+import { Toaster } from 'sonner';
+import { api } from './api';
+import { useAuth } from './auth/auth';
+import { Layout } from './components/Layout';
+import { ChangePasswordPage, LoginPage, SetupPage } from './pages/AuthPages';
+import { HomePage } from './pages/HomePage';
+import { RolesPage } from './pages/RolesPage';
+import { AuditPage, MySessionsPage } from './pages/SessionsAuditPages';
+import { UsersPage } from './pages/UsersPage';
+import { BarcodePrintPage } from './catalog/BarcodePrintPage';
+import { ProductDetailPage } from './catalog/ProductDetailPage';
+import { ProductFormPage } from './catalog/ProductFormPage';
+import { ProductsPage } from './catalog/ProductsPage';
+import { TaxonomyPage } from './catalog/TaxonomyPage';
+import { InventoryPage } from './inventory/InventoryPage';
+import { StocktakeDetailPage, StocktakesPage } from './inventory/StocktakePages';
+import { usePrefs } from './prefs';
 
-type Theme = 'light' | 'dark';
-
-// UI preferences only (language/theme) — never business data.
-const PREFS_KEY = 'saadawy.prefs';
-export function readPrefs(): { locale: Locale; theme: Theme } {
-  try {
-    const p = JSON.parse(localStorage.getItem(PREFS_KEY) ?? '{}') as Partial<{ locale: Locale; theme: Theme }>;
-    return {
-      locale: p.locale === 'en' ? 'en' : 'ar',
-      theme: p.theme ?? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'),
-    };
-  } catch {
-    return { locale: 'ar', theme: 'light' };
-  }
+function Splash({ text }: { text: string }) {
+  return <div className="grid h-full place-items-center text-sm text-stone-500">{text}</div>;
 }
 
-function StatusDot({ ok, pending }: { ok: boolean; pending?: boolean }) {
-  const color = pending ? 'bg-amber-400' : ok ? 'bg-emerald-500' : 'bg-red-500';
-  return <span className={`inline-block size-2.5 rounded-full ${color}`} aria-hidden />;
+/** Route guard: the server is the real gatekeeper, this only avoids showing pages the user cannot use. */
+function RequirePermission({ permission, children }: { permission: string; children: React.ReactNode }) {
+  const { can } = useAuth();
+  return can(permission) ? <>{children}</> : <Navigate to="/" replace />;
+}
+
+function Gate() {
+  const { t } = useTranslation();
+  const { me, loading } = useAuth();
+  const setup = useQuery({
+    queryKey: ['setup-status'],
+    queryFn: ({ signal }) => api.get<{ needsSetup: boolean }>('/setup/status', signal),
+    staleTime: Infinity,
+    retry: 2,
+  });
+
+  if (setup.isPending || loading) return <Splash text={t('common.loading')} />;
+  if (setup.isError) return <Splash text={`${t('server')}: ${t('offline')}`} />;
+  if (setup.data.needsSetup && !me) return <SetupPage />;
+  if (!me) return <LoginPage />;
+  if (me.user.mustChangePassword) return <ChangePasswordPage forced />;
+
+  return (
+    <Routes>
+      <Route element={<Layout />}>
+        <Route index element={<HomePage />} />
+        <Route path="users" element={<RequirePermission permission="users.manage"><UsersPage /></RequirePermission>} />
+        <Route path="roles" element={<RequirePermission permission="users.manage"><RolesPage /></RequirePermission>} />
+        <Route path="audit" element={<RequirePermission permission="audit.view"><AuditPage /></RequirePermission>} />
+        <Route path="products" element={<RequirePermission permission="products.view"><ProductsPage /></RequirePermission>} />
+        <Route path="products/new" element={<RequirePermission permission="products.create"><ProductFormPage /></RequirePermission>} />
+        <Route path="products/:id" element={<RequirePermission permission="products.view"><ProductDetailPage /></RequirePermission>} />
+        <Route path="products/:id/edit" element={<RequirePermission permission="products.update"><ProductFormPage /></RequirePermission>} />
+        <Route path="taxonomy" element={<RequirePermission permission="products.view"><TaxonomyPage /></RequirePermission>} />
+        <Route path="barcodes" element={<RequirePermission permission="barcodes.print"><BarcodePrintPage /></RequirePermission>} />
+        <Route path="inventory" element={<RequirePermission permission="inventory.view"><InventoryPage /></RequirePermission>} />
+        <Route path="stocktakes" element={<RequirePermission permission="stocktake.count"><StocktakesPage /></RequirePermission>} />
+        <Route path="stocktakes/:id" element={<RequirePermission permission="stocktake.count"><StocktakeDetailPage /></RequirePermission>} />
+        <Route path="sessions" element={<MySessionsPage />} />
+        <Route path="change-password" element={<ChangePasswordPage />} />
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Route>
+    </Routes>
+  );
 }
 
 export function App() {
-  const { t, i18n } = useTranslation();
-  const [prefs, setPrefs] = useState(readPrefs);
-
-  useEffect(() => {
-    localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
-    document.documentElement.classList.toggle('dark', prefs.theme === 'dark');
-    applyLocale(prefs.locale);
-    void i18n.changeLanguage(prefs.locale);
-  }, [prefs, i18n]);
-
-  const health = useQuery({
-    queryKey: ['health'],
-    queryFn: ({ signal }) => apiGet<HealthResponse>('/system/health', signal),
-    refetchInterval: 10_000,
-    retry: false,
-  });
-
-  const serverOk = health.isSuccess;
-  const dbOk = health.data?.database === 'up';
-
+  const prefs = usePrefs();
   return (
-    <div className="flex h-full flex-col">
-      <header className="flex items-center justify-between gap-4 border-b border-slate-200 bg-white px-4 py-3 dark:border-slate-800 dark:bg-slate-900">
-        <div className="flex items-center gap-3">
-          <div className="grid size-9 place-items-center rounded-lg bg-brand-600 font-bold text-white">S</div>
-          <h1 className="text-lg font-semibold">{t('appName')}</h1>
-        </div>
-        <div className="flex items-center gap-2 text-sm">
-          <span className="flex items-center gap-1.5 rounded-full border border-slate-200 px-3 py-1 dark:border-slate-700">
-            <StatusDot ok={serverOk} pending={health.isPending} />
-            <span>{`${t('server')}: ${health.isPending ? t('checking') : serverOk ? t('online') : t('offline')}`}</span>
-          </span>
-          <button
-            type="button"
-            className="rounded-md border border-slate-200 px-3 py-1 hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
-            onClick={() => setPrefs((p) => ({ ...p, theme: p.theme === 'dark' ? 'light' : 'dark' }))}
-          >
-            {prefs.theme === 'dark' ? t('themeLight') : t('themeDark')}
-          </button>
-          <button
-            type="button"
-            className="rounded-md border border-slate-200 px-3 py-1 hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
-            onClick={() => setPrefs((p) => ({ ...p, locale: p.locale === 'ar' ? 'en' : 'ar' }))}
-          >
-            {t('language')}
-          </button>
-        </div>
-      </header>
-
-      <main className="mx-auto w-full max-w-3xl flex-1 p-6">
-        <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-          <h2 className="mb-2 text-xl font-semibold">{t('setupTitle')}</h2>
-          <p className="mb-6 text-slate-600 dark:text-slate-400">{t('setupBody')}</p>
-          <dl className="grid gap-3 sm:grid-cols-2">
-            <div className="rounded-lg bg-slate-50 p-4 dark:bg-slate-800/60">
-              <dt className="text-sm text-slate-500">{t('server')}</dt>
-              <dd className="mt-1 flex items-center gap-2 font-medium">
-                <StatusDot ok={serverOk} pending={health.isPending} />
-                {health.isPending ? t('checking') : serverOk ? t('online') : t('offline')}
-              </dd>
-            </div>
-            <div className="rounded-lg bg-slate-50 p-4 dark:bg-slate-800/60">
-              <dt className="text-sm text-slate-500">{t('database')}</dt>
-              <dd className="mt-1 flex items-center gap-2 font-medium">
-                <StatusDot ok={dbOk} pending={health.isPending} />
-                {health.isPending ? t('checking') : dbOk ? t('online') : t('offline')}
-              </dd>
-            </div>
-            <div className="rounded-lg bg-slate-50 p-4 dark:bg-slate-800/60">
-              <dt className="text-sm text-slate-500">{t('migrations')}</dt>
-              <dd className="mt-1 font-medium tabular-nums">{health.data?.migrations ?? '—'}</dd>
-            </div>
-            <div className="rounded-lg bg-slate-50 p-4 dark:bg-slate-800/60">
-              <dt className="text-sm text-slate-500">{t('serverTime')}</dt>
-              <dd className="mt-1 font-medium tabular-nums">
-                {health.data ? formatDateTime(health.data.serverTime, prefs.locale) : '—'}
-              </dd>
-            </div>
-          </dl>
-          <button
-            type="button"
-            className="mt-6 rounded-md bg-brand-600 px-4 py-2 font-medium text-white hover:bg-brand-700 disabled:opacity-60"
-            disabled={health.isFetching}
-            onClick={() => void health.refetch()}
-          >
-            {t('retry')}
-          </button>
-        </section>
-      </main>
-    </div>
+    <BrowserRouter>
+      <Gate />
+      <Toaster position="top-center" richColors dir={prefs.locale === 'ar' ? 'rtl' : 'ltr'} theme={prefs.theme} />
+    </BrowserRouter>
   );
 }

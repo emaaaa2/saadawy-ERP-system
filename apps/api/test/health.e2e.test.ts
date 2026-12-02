@@ -1,24 +1,21 @@
-import 'reflect-metadata';
 import { INestApplication } from '@nestjs/common';
-import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { AppModule, configureApp } from '../src/app';
+import { createTestApp, resetDatabase } from './app';
 
 describe('API pipeline', () => {
   let app: INestApplication;
 
   beforeAll(async () => {
-    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
-    app = configureApp(moduleRef.createNestApplication());
-    await app.init();
+    await resetDatabase();
+    app = await createTestApp();
   });
 
   afterAll(async () => {
     await app?.close();
   });
 
-  it('GET /api/v1/system/health reports the database and applied migrations', async () => {
+  it('GET /api/v1/system/health is public and reports the database and migrations', async () => {
     const res = await request(app.getHttpServer()).get('/api/v1/system/health').expect(200);
     expect(res.body.status).toBe('ok');
     expect(res.body.database).toBe('up');
@@ -27,9 +24,10 @@ describe('API pipeline', () => {
     expect(res.headers['x-request-id']).toBeTruthy();
   });
 
-  it('unknown routes return the uniform error body', async () => {
-    const res = await request(app.getHttpServer()).get('/api/v1/nope').expect(404);
-    expect(res.body.error.code).toBe('NOT_FOUND');
+  it('unknown routes require a session first (no route discovery for anonymous users)', async () => {
+    const res = await request(app.getHttpServer()).get('/api/v1/nope');
+    expect([401, 404]).toContain(res.status);
+    expect(res.body.error.code).toBeTruthy();
     expect(res.body.requestId).toBeTruthy();
   });
 

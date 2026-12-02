@@ -1,16 +1,82 @@
 @import 'tailwindcss';
+/* Same fonts as the SAADAWY website, bundled locally so the ERP works without internet. */
+@import '@fontsource-variable/inter';
+@import '@fontsource-variable/alexandria';
 
-/* Dark mode is driven by the .dark class on <html> (user preference), not only the OS setting. */
+/* Dark mode is driven by the .dark class on <html> (same mechanism as the website). */
 @custom-variant dark (&:where(.dark, .dark *));
 
-/* SAADAWY brand tokens — editable from Settings later (R04). System fonts only: the app must work offline. */
+/*
+ * SAADAWY brand palette — copied from the website (saadawy-store: tailwind.config.ts + app/assets/css/main.css)
+ * so the ERP and the store share one visual identity. Editable from Settings later (R04).
+ */
 @theme {
-  --font-sans: 'Segoe UI', Tahoma, 'Noto Sans Arabic', Arial, sans-serif;
-  --color-brand-50: #fdf2f6;
-  --color-brand-100: #fbe4ee;
-  --color-brand-500: #c2417a;
-  --color-brand-600: #a83266;
-  --color-brand-700: #8a2853;
+  --font-sans: 'Inter Variable', ui-sans-serif, system-ui, sans-serif;
+  --font-arabic: 'Alexandria Variable', ui-sans-serif, system-ui, sans-serif;
+
+  /* Fixed brand colours */
+  --color-beige: #fbf4eb;
+  --color-sage: #727e74;
+  --color-olive: #44564c;
+  --color-gold: #b08d57;
+  --color-rose: #d6b1a3;
+  --color-champagne: #e6d3a3;
+  --color-taupe: #9a8f87;
+
+  /* Theme colours that flip in dark mode */
+  --color-ink: rgb(var(--ink));
+  --color-page: rgb(var(--page));
+  --color-surface: rgb(var(--surface));
+  --color-tint: rgb(var(--tint));
+
+  /* Website dashboard greys (flip in dark mode) */
+  --color-stone-50: rgb(var(--stone-50));
+  --color-stone-100: rgb(var(--stone-100));
+  --color-stone-200: rgb(var(--stone-200));
+  --color-stone-300: rgb(var(--stone-300));
+  --color-stone-400: rgb(var(--stone-400));
+  --color-stone-500: rgb(var(--stone-500));
+  --color-stone-600: rgb(var(--stone-600));
+  --color-stone-700: rgb(var(--stone-700));
+  --color-stone-800: rgb(var(--stone-800));
+  --color-stone-900: rgb(var(--stone-900));
+  --color-stone-950: rgb(var(--stone-950));
+}
+
+:root {
+  --ink: 68 86 76;
+  --page: 251 244 235;
+  --surface: 255 255 255;
+  --tint: 230 211 163;
+  --stone-50: 250 250 249;
+  --stone-100: 245 245 244;
+  --stone-200: 231 229 228;
+  --stone-300: 214 211 209;
+  --stone-400: 168 162 158;
+  --stone-500: 120 113 108;
+  --stone-600: 87 83 78;
+  --stone-700: 68 64 60;
+  --stone-800: 41 37 36;
+  --stone-900: 28 25 23;
+  --stone-950: 12 10 9;
+}
+
+html.dark {
+  --ink: 237 231 221;
+  --page: 20 24 22;
+  --surface: 30 36 33;
+  --tint: 58 52 40;
+  --stone-50: 36 43 39;
+  --stone-100: 20 24 22;
+  --stone-200: 49 57 52;
+  --stone-300: 66 75 70;
+  --stone-400: 134 141 136;
+  --stone-500: 163 169 164;
+  --stone-600: 192 197 193;
+  --stone-700: 214 218 214;
+  --stone-800: 235 231 223;
+  --stone-900: 245 242 236;
+  --stone-950: 250 248 244;
 }
 
 html,
@@ -20,5 +86,14 @@ body,
 }
 
 body {
-  @apply bg-slate-50 text-slate-900 antialiased dark:bg-slate-950 dark:text-slate-100;
+  @apply bg-page font-sans text-ink antialiased;
+}
+
+html[lang='ar'] body {
+  font-family: var(--font-arabic);
+}
+
+/* Numbers: aligned digits in tables and totals */
+.tabular {
+  font-variant-numeric: tabular-nums;
 }

@@ -12,17 +12,57 @@ export class ApiError extends Error {
   ) {
     super(message);
   }
+
+  /** Per-field validation messages from a 422 response. */
+  get fields(): Record<string, string> {
+    return (this.details?.fields as Record<string, string> | undefined) ?? {};
+  }
 }
 
-/** Thin fetch wrapper: same-origin cookies, uniform error handling. */
-export async function apiGet<T>(path: string, signal?: AbortSignal): Promise<T> {
-  const res = await fetch(`/api/v1${path}`, { credentials: 'include', signal, headers: { Accept: 'application/json' } });
+function readCookie(name: string): string {
+  const match = document.cookie.split('; ').find((c) => c.startsWith(`${name}=`));
+  return match ? decodeURIComponent(match.slice(name.length + 1)) : '';
+}
+
+/** Listeners notified when the server says the session is gone (expired / revoked). */
+const unauthorizedListeners = new Set<() => void>();
+export function onUnauthorized(fn: () => void) {
+  unauthorizedListeners.add(fn);
+  return () => {
+    unauthorizedListeners.delete(fn);
+  };
+}
+
+async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  if (method !== 'GET') headers['X-CSRF-Token'] = readCookie('csrf');
+  const res = await fetch(`/api/v1${path}`, {
+    method,
+    credentials: 'include',
+    signal,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
   if (!res.ok) {
-    const body = (await res.json().catch(() => null)) as ApiErrorBody | null;
-    throw new ApiError(res.status, body?.error.code ?? 'HTTP_ERROR', body?.error.message ?? res.statusText, body?.error.details);
+    const err = (await res.json().catch(() => null)) as ApiErrorBody | null;
+    const e = new ApiError(res.status, err?.error.code ?? 'HTTP_ERROR', err?.error.message ?? res.statusText, err?.error.details);
+    if (res.status === 401 && !path.startsWith('/auth/login')) unauthorizedListeners.forEach((fn) => fn());
+    throw e;
   }
   return (await res.json()) as T;
 }
+
+export const api = {
+  get: <T>(path: string, signal?: AbortSignal) => request<T>('GET', path, undefined, signal),
+  post: <T>(path: string, body?: unknown) => request<T>('POST', path, body ?? {}),
+  patch: <T>(path: string, body: unknown) => request<T>('PATCH', path, body),
+  put: <T>(path: string, body: unknown) => request<T>('PUT', path, body),
+  delete: <T>(path: string) => request<T>('DELETE', path),
+};
+
+/** Kept for existing callers. */
+export const apiGet = api.get;
 
 export interface HealthResponse {
   status: 'ok' | 'degraded';
@@ -32,4 +72,69 @@ export interface HealthResponse {
   timeZone: string;
   serverTime: string;
   uptimeSeconds: number;
+}
+
+export interface Me {
+  user: { id: string; username: string; displayName: string; locale: string; mustChangePassword: boolean };
+  isSuperAdmin: boolean;
+  roles: { id: string; key: string; nameAr: string; nameEn: string }[];
+  permissions: string[];
+  branches: { id: string; code: string; nameAr: string; nameEn: string | null }[];
+  csrfToken: string;
+}
+
+export interface UserRow {
+  id: string;
+  username: string;
+  displayName: string;
+  locale: string;
+  status: 'ACTIVE' | 'INACTIVE' | 'ARCHIVED';
+  mustChangePassword: boolean;
+  lockedUntil: string | null;
+  lastLoginAt: string | null;
+  createdAt: string;
+  roles: { id: string; key: string; nameAr: string; nameEn: string }[];
+  branches: { id: string; code: string; nameAr: string }[];
+  permissionOverrides: { key: string; granted: boolean }[];
+}
+
+export interface RoleRow {
+  id: string;
+  key: string;
+  nameAr: string;
+  nameEn: string;
+  isSystem: boolean;
+  maxDiscountPercent: string | null;
+  permissions: string[];
+  userCount: number;
+}
+
+export interface PermissionRow {
+  key: string;
+  module: string;
+  nameAr: string;
+  nameEn: string;
+}
+
+export interface SessionRow {
+  id: string;
+  ip: string | null;
+  userAgent: string | null;
+  createdAt: string;
+  lastSeenAt: string;
+  expiresAt: string;
+  current?: boolean;
+}
+
+export interface AuditRow {
+  id: string;
+  occurredAt: string;
+  action: string;
+  entityType: string;
+  entityId: string | null;
+  ip: string | null;
+  before: unknown;
+  after: unknown;
+  reason: string | null;
+  user: { id: string; displayName: string; username: string } | null;
 }

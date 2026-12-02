@@ -22,7 +22,8 @@
     "build": "npm run build -w @saadawy/shared && npm run build -w @saadawy/api && npm run build -w @saadawy/web",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
-    "test:db": "vitest run --config tests/db/vitest.config.ts"
+    "test:db": "vitest run --config tests/db/vitest.config.ts",
+    "db:reset-dev": "node scripts/reset-dev-db.mjs"
   },
   "prisma": {
     "schema": "prisma/schema.prisma"
