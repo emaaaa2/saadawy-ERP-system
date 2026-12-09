@@ -1,6 +1,8 @@
 import { Logger } from '@nestjs/common';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { ALL_PERMISSIONS, APP_DEFAULTS, DEFAULT_ROLES, PERMISSIONS } from '@saadawy/shared';
+import { ensureDefaultCashBoxes, ensurePaymentMethods } from '../finance/cash';
+import { ensureExpenseCategories } from '../finance/expenses.service';
 import { seedChartOfAccounts } from '../finance/ledger';
 
 /**
@@ -54,5 +56,8 @@ export async function seedSystemData(prisma: PrismaClient | Prisma.TransactionCl
     });
   }
   await seedChartOfAccounts(prisma);
+  await ensureDefaultCashBoxes(prisma);
+  await ensurePaymentMethods(prisma);
+  await ensureExpenseCategories(prisma);
   new Logger('Seed').log(`System data ready (${ALL_PERMISSIONS.length} permissions, ${Object.keys(DEFAULT_ROLES).length} system roles)`);
 }

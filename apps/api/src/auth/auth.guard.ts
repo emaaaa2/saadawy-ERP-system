@@ -2,6 +2,7 @@ import { CanActivate, ExecutionContext, HttpStatus, Injectable } from '@nestjs/c
 import { Reflector } from '@nestjs/core';
 import type { PermissionKey } from '@saadawy/shared';
 import { AppError } from '../common/errors';
+import { maintenance } from '../common/system';
 import { ALLOW_PASSWORD_CHANGE, IS_PUBLIC, PERMISSIONS_KEY } from './decorators';
 import { AppRequest, CSRF_HEADER, SESSION_COOKIE } from './auth.types';
 import { SessionService } from './session.service';
@@ -21,6 +22,12 @@ export class AuthGuard implements CanActivate {
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const targets = [context.getHandler(), context.getClass()];
+    if (maintenance.active) {
+      const path = context.switchToHttp().getRequest<AppRequest>().path ?? '';
+      if (!/\/(system\/health|backups\/status)$/.test(path)) {
+        throw new AppError('MAINTENANCE', 'النظام بيسترجع نسخة احتياطية دلوقتي — حاول بعد دقايق', HttpStatus.SERVICE_UNAVAILABLE);
+      }
+    }
     if (this.reflector.getAllAndOverride<boolean>(IS_PUBLIC, targets)) return true;
 
     const req = context.switchToHttp().getRequest<AppRequest>();

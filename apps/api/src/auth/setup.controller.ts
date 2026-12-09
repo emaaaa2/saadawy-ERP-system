@@ -2,6 +2,7 @@ import { Body, Controller, Get, HttpStatus, Post, Req, Res } from '@nestjs/commo
 import type { Response } from 'express';
 import { z } from 'zod';
 import { AuditService } from '../audit/audit.service';
+import { ensureDefaultCashBoxes } from '../finance/cash';
 import { AppError } from '../common/errors';
 import { parse } from '../common/validation';
 import { PrismaService } from '../prisma/prisma.service';
@@ -77,6 +78,7 @@ export class SetupController {
           { branchId: branch.id, code: `${input.branchCode}-EXP`, name: 'مخزن المنتهي الصلاحية', condition: 'EXPIRED' },
         ],
       });
+      await ensureDefaultCashBoxes(tx);
       await tx.setting.upsert({
         where: { key: 'general.company' },
         create: { key: 'general.company', value: { nameAr: input.companyNameAr, nameEn: input.companyNameEn ?? null } },

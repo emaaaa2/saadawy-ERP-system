@@ -6,7 +6,8 @@ import { AppError } from '../common/errors';
 type Tx = Prisma.TransactionClient;
 
 /** Movement types that bring stock in at a new purchase price and therefore update the moving average (D11). */
-const COST_SETTING_TYPES = new Set<MovementType>(['OPENING', 'PURCHASE_RECEIPT']);
+// A customer return re-enters at the cost it left with, so the ledger and the stock valuation stay equal.
+const COST_SETTING_TYPES = new Set<MovementType>(['OPENING', 'PURCHASE_RECEIPT', 'SALE_RETURN', 'SHIPMENT_RETURN']);
 
 export interface BatchInput {
   batchNumber: string;

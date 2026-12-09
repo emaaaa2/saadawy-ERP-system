@@ -21,7 +21,10 @@ if (fresh) await pg.initialise();
 await pg.start();
 for (const db of ['saadawy_erp', 'saadawy_test']) {
   try {
-    await pg.createDatabase(db);
+    // ctype must understand Arabic letters, or the trigram search indexes ignore Arabic text.
+    const client = pg.getPgClient();
+    await client.connect();
+    await client.query(`CREATE DATABASE ${db} TEMPLATE template0 ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE '${process.platform === 'win32' ? 'en-US' : 'C.UTF-8'}'`).finally(() => client.end());
     console.log(`created database ${db}`);
   } catch {
     /* already exists */

@@ -91,6 +91,7 @@ export interface LabelSettings {
   barcodeHeightMm: number;
   fontSizePt: number;
   showBrandName: boolean;
+  showLogo: boolean;
   showProductName: boolean;
   showCode: boolean;
   showPrice: boolean;

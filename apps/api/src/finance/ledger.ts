@@ -21,16 +21,21 @@ export const ACCOUNTS = {
   LIABILITIES: '2000',
   SUPPLIERS: '2100',
   SALARIES_PAYABLE: '2200',
+  EXCHANGE_CLEARING: '2300',
+  CUSTOMER_DEPOSITS: '2400',
   EQUITY: '3000',
   OPENING_BALANCES: '3100',
+  OWNER_DRAWINGS: '3200',
   REVENUE: '4000',
   SALES: '4100',
   SALES_RETURNS: '4110',
   SHIPPING_REVENUE: '4200',
   STOCK_GAINS: '4300',
   SHIFT_OVERAGE: '4400',
+  OTHER_INCOME: '4500',
   EXPENSES: '5000',
   COGS: '5100',
+  PURCHASE_PRICE_VARIANCE: '5110',
   INVENTORY_LOSSES: '5200',
   OPERATING_EXPENSES: '5300',
   SALARIES: '5400',
@@ -49,16 +54,21 @@ const CHART: { code: string; parent?: string; type: LedgerAccountType; ar: strin
   { code: ACCOUNTS.LIABILITIES, type: 'LIABILITY', ar: 'الخصوم', en: 'Liabilities' },
   { code: ACCOUNTS.SUPPLIERS, parent: ACCOUNTS.LIABILITIES, type: 'LIABILITY', ar: 'الموردون', en: 'Suppliers' },
   { code: ACCOUNTS.SALARIES_PAYABLE, parent: ACCOUNTS.LIABILITIES, type: 'LIABILITY', ar: 'مرتبات مستحقة', en: 'Salaries payable' },
+  { code: ACCOUNTS.EXCHANGE_CLEARING, parent: ACCOUNTS.LIABILITIES, type: 'LIABILITY', ar: 'تسويات الاستبدال', en: 'Exchange clearing' },
+  { code: ACCOUNTS.CUSTOMER_DEPOSITS, parent: ACCOUNTS.LIABILITIES, type: 'LIABILITY', ar: 'مدفوعات مقدمة من العملاء', en: 'Customer deposits' },
   { code: ACCOUNTS.EQUITY, type: 'EQUITY', ar: 'حقوق الملكية', en: 'Equity' },
   { code: ACCOUNTS.OPENING_BALANCES, parent: ACCOUNTS.EQUITY, type: 'EQUITY', ar: 'رأس المال والأرصدة الافتتاحية', en: 'Capital & opening balances' },
+  { code: ACCOUNTS.OWNER_DRAWINGS, parent: ACCOUNTS.EQUITY, type: 'EQUITY', ar: 'مسحوبات المالك', en: 'Owner drawings' },
   { code: ACCOUNTS.REVENUE, type: 'REVENUE', ar: 'الإيرادات', en: 'Revenue' },
   { code: ACCOUNTS.SALES, parent: ACCOUNTS.REVENUE, type: 'REVENUE', ar: 'المبيعات', en: 'Sales' },
   { code: ACCOUNTS.SALES_RETURNS, parent: ACCOUNTS.REVENUE, type: 'REVENUE', ar: 'مردودات المبيعات', en: 'Sales returns' },
   { code: ACCOUNTS.SHIPPING_REVENUE, parent: ACCOUNTS.REVENUE, type: 'REVENUE', ar: 'إيراد الشحن', en: 'Shipping revenue' },
   { code: ACCOUNTS.STOCK_GAINS, parent: ACCOUNTS.REVENUE, type: 'REVENUE', ar: 'أرباح فروق الجرد', en: 'Stocktake gains' },
   { code: ACCOUNTS.SHIFT_OVERAGE, parent: ACCOUNTS.REVENUE, type: 'REVENUE', ar: 'زيادة الورديات', en: 'Shift overage' },
+  { code: ACCOUNTS.OTHER_INCOME, parent: ACCOUNTS.REVENUE, type: 'REVENUE', ar: 'إيرادات أخرى', en: 'Other income' },
   { code: ACCOUNTS.EXPENSES, type: 'EXPENSE', ar: 'المصروفات', en: 'Expenses' },
   { code: ACCOUNTS.COGS, parent: ACCOUNTS.EXPENSES, type: 'EXPENSE', ar: 'تكلفة البضاعة المباعة', en: 'Cost of goods sold' },
+  { code: ACCOUNTS.PURCHASE_PRICE_VARIANCE, parent: ACCOUNTS.EXPENSES, type: 'EXPENSE', ar: 'فروق تكلفة مرتجعات المشتريات', en: 'Purchase return cost variance' },
   { code: ACCOUNTS.INVENTORY_LOSSES, parent: ACCOUNTS.EXPENSES, type: 'EXPENSE', ar: 'خسائر المخزون (تالف/فاقد/منتهي/جرد)', en: 'Inventory losses' },
   { code: ACCOUNTS.OPERATING_EXPENSES, parent: ACCOUNTS.EXPENSES, type: 'EXPENSE', ar: 'المصروفات التشغيلية', en: 'Operating expenses' },
   { code: ACCOUNTS.SALARIES, parent: ACCOUNTS.EXPENSES, type: 'EXPENSE', ar: 'المرتبات', en: 'Salaries' },
@@ -75,6 +85,11 @@ export async function seedChartOfAccounts(prisma: PrismaClient | Tx) {
       update: {},
     });
   }
+}
+
+/** Today's calendar date in Cairo as a DATE value (a sale at 01:00 Cairo belongs to that day, not to UTC yesterday). */
+export function cairoDate(at = new Date()) {
+  return new Date(`${at.toLocaleDateString('en-CA', { timeZone: 'Africa/Cairo' })}T00:00:00Z`);
 }
 
 export interface JournalLineInput {
@@ -121,7 +136,7 @@ export async function postJournal(tx: Tx, input: JournalInput): Promise<string |
   const entry = await tx.journalEntry.create({
     data: {
       number: number.formatted,
-      entryDate: input.date ?? new Date(),
+      entryDate: input.date ?? cairoDate(),
       branchId: input.branchId ?? null,
       refType: input.refType,
       refId: input.refId,

@@ -53,7 +53,8 @@ export function Sticker({ item, s, locale }: { item: QueueItem; s: LabelSettings
   const textStyle = { fontSize: `${s.fontSizePt}pt`, lineHeight: 1.15 };
   const top = (
     <>
-      {s.showBrandName && <div style={{ ...textStyle, fontWeight: 700, letterSpacing: '0.08em' }}>{s.brandText}</div>}
+      {s.showLogo && <img src="/brand/logo-trimmed.svg" alt="" style={{ height: `${s.fontSizePt * 0.9}mm`, width: 'auto', filter: 'grayscale(1) contrast(2)' }} />}
+      {s.showBrandName && <div style={{ ...textStyle, fontWeight: 700, letterSpacing: '0.04em' }}>{s.brandText}</div>}
       {s.showProductName && <div style={{ ...textStyle, overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis', maxWidth: '100%' }}>{name}</div>}
       {s.showVariant && vl && <div style={{ ...textStyle, overflow: 'hidden', whiteSpace: 'nowrap' }}>{vl}</div>}
     </>
@@ -362,6 +363,7 @@ function LabelSettingsDialog({ value, onClose }: { value: LabelSettings; onClose
     onError: (e) => errorToast(e, t('common.error')),
   });
   const bools: [keyof LabelSettings, string][] = [
+    ['showLogo', 'labels.showLogo'],
     ['showBrandName', 'labels.showBrand'],
     ['showProductName', 'labels.showName'],
     ['showVariant', 'labels.showVariant'],

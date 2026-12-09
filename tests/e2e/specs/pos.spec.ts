@@ -1,0 +1,55 @@
+import { expect, test } from '@playwright/test';
+import { api, stockedProduct, stockOf } from './helpers';
+
+test('cashier flow: register the till, open a shift, scan, pay cash with change, receipt; stock and drawer follow', async ({ page }) => {
+  const p = await stockedProduct(page, 'كريم تجربة الكاشير', 5, 250);
+  await page.goto('/pos');
+  // Register this browser as a till.
+  await page.getByLabel('كود الجهاز (مثل C1)').fill('E1');
+  await page.getByLabel('اسم الجهاز (مثل كاشير 1)').fill('كاشير المتصفح');
+  await page.getByRole('button', { name: 'إضافة' }).click();
+  // Open the shift.
+  await page.getByLabel('النقدية المعدودة').fill('0');
+  await page.getByRole('button', { name: 'فتح الوردية' }).click();
+  // Scan twice (keyboard-wedge scanner = type + Enter).
+  const scan = page.getByPlaceholder('امسح الباركود أو ابحث (F2)');
+  for (let i = 0; i < 2; i++) {
+    await scan.fill(String(p.code));
+    await scan.press('Enter');
+  }
+  await expect(page.getByText('كريم تجربة الكاشير').first()).toBeVisible();
+  // Pay: F4, cash, 500 for a 500 bill → then 1000 for change.
+  await page.keyboard.press('F4');
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText('الدفع');
+  await dialog.getByRole('button', { name: 'نقدي' }).click();
+  await dialog.locator('input[inputmode="decimal"]').first().fill('1000');
+  await expect(dialog).toContainText('الباقي');
+  await dialog.getByRole('button', { name: 'تأكيد البيع (Enter)' }).click();
+  await expect(page.getByText(/تم البيع/).first()).toBeVisible();
+  await expect(page.getByText(/INV-\d{2}-\d{6}/).first()).toBeVisible();
+
+  expect(await stockOf(page, p.id)).toBe(3);
+  const devices = await api<{ code: string; cashAccount: { balance: string } }[]>(page, 'GET', '/devices');
+  expect(Number(devices.find((d) => d.code === 'E1')!.cashAccount.balance)).toBe(500);
+});
+
+test('the till refuses to sell more than is in stock', async ({ page }) => {
+  const p = await stockedProduct(page, 'آخر قطعة', 1, 100);
+  await page.goto('/pos');
+  // A new browser: use the till registered in the previous test (its shift is still open).
+  const value = await page.locator('select option', { hasText: 'E1' }).first().getAttribute('value');
+  await page.locator('select').first().selectOption(value!);
+  await page.getByRole('button', { name: 'استخدام هذا الجهاز' }).click();
+  const scan = page.getByPlaceholder('امسح الباركود أو ابحث (F2)');
+  await scan.fill(String(p.code));
+  await scan.press('Enter');
+  await scan.fill(String(p.code));
+  await scan.press('Enter');
+  await page.keyboard.press('F4');
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'نقدي' }).click();
+  await dialog.getByRole('button', { name: 'تأكيد البيع (Enter)' }).click();
+  await expect(page.locator('[data-sonner-toast]').filter({ hasText: /الرصيد|المتاح|غير كاف/ }).first()).toBeVisible();
+  expect(await stockOf(page, p.id)).toBe(1);
+});

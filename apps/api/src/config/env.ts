@@ -12,6 +12,13 @@ function loadDotEnv() {
 const schema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().positive().default(3000),
+  /** 127.0.0.1 on the master host (only Caddy, on HTTPS, faces the network); 0.0.0.0 for development. */
+  HOST: z.string().default('0.0.0.0'),
+  /** Command-line tools (update, backup) start the app without its background jobs. */
+  DISABLE_JOBS: z
+    .enum(['true', 'false', '1', '0'])
+    .optional()
+    .transform((v) => v === 'true' || v === '1'),
   TZ: z.string().default('Africa/Cairo'),
   APP_URL: z.string().url(),
   DATABASE_URL: z.string().startsWith('postgresql://'),
@@ -23,6 +30,25 @@ const schema = z.object({
   LOGIN_MAX_ATTEMPTS_PER_IP: z.coerce.number().int().positive().default(20),
   /** Product images and attachments. Default: <repo>/storage (outside git). */
   STORAGE_DIR: z.string().default(resolve(__dirname, '../../../../storage')),
+  /** 'fake' = in-memory website for demos and training (refused in production). */
+  WEBSITE_ADAPTER: z.enum(['supabase', 'fake']).default('supabase'),
+  /** Website sync (phase 16): the website's Supabase project. Empty = sync not configured. Never logged or returned. */
+  WEBSITE_SUPABASE_URL: z.string().url().optional().or(z.literal('').transform(() => undefined)),
+  WEBSITE_SUPABASE_SERVICE_ROLE_KEY: z.string().optional().or(z.literal('').transform(() => undefined)),
+  /** Backups (phase 17). Archives live here; the folder must be on the master host's own disk. */
+  BACKUP_DIR: z.string().default(resolve(__dirname, '../../../../.local/backups')),
+  /** Second copy on another device (NAS or a shared folder on another PC). Empty = no second copy. */
+  BACKUP_SECONDARY_DIR: z.string().optional().or(z.literal('').transform(() => undefined)),
+  /** Every archive is encrypted with a key derived from this passphrase. Empty = backups not set up. Never logged. */
+  BACKUP_ENCRYPTION_KEY: z.string().min(16, 'BACKUP_ENCRYPTION_KEY must be at least 16 characters').optional().or(z.literal('').transform(() => undefined)),
+  /** Optional S3-compatible cloud copy (Cloudflare R2, Backblaze B2, AWS S3, Supabase Storage S3…). */
+  BACKUP_CLOUD_ENDPOINT: z.string().url().optional().or(z.literal('').transform(() => undefined)),
+  BACKUP_CLOUD_BUCKET: z.string().optional().or(z.literal('').transform(() => undefined)),
+  BACKUP_CLOUD_REGION: z.string().default('auto'),
+  BACKUP_CLOUD_ACCESS_KEY: z.string().optional().or(z.literal('').transform(() => undefined)),
+  BACKUP_CLOUD_SECRET_KEY: z.string().optional().or(z.literal('').transform(() => undefined)),
+  /** Folder with pg_dump / pg_restore (PostgreSQL 17). Empty = look in the usual install folders. */
+  PG_BIN_DIR: z.string().optional().or(z.literal('').transform(() => undefined)),
   /** Secure cookies need HTTPS; production runs behind Caddy with a local CA (D03). */
   COOKIE_SECURE: z
     .enum(['true', 'false'])

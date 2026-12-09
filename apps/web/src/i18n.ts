@@ -2,11 +2,20 @@ import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
 import { APP_DEFAULTS } from '@saadawy/shared';
 import { arCatalog, enCatalog } from './i18n.catalog';
+import { arPurchasing, enPurchasing } from './i18n.purchasing';
+import { arPos, enPos } from './i18n.pos';
+import { arFinance, enFinance } from './i18n.finance';
+import { arShipping, enShipping } from './i18n.shipping';
+import { arHr, enHr } from './i18n.hr';
+import { arReports, enReports } from './i18n.reports';
+import { arSettings, enSettings } from './i18n.settings';
+import { arSync, enSync } from './i18n.sync';
+import { arBackup, enBackup } from './i18n.backup';
 
 export type Locale = 'ar' | 'en';
 
 const arBase = {
-  appName: 'سعداوي ERP',
+  appName: 'Saadawy Store',
   language: 'English',
   themeLight: 'الوضع الفاتح',
   themeDark: 'الوضع الداكن',
@@ -48,9 +57,33 @@ const arBase = {
     barcodes: 'طباعة الباركود',
     inventory: 'المخزون',
     stocktake: 'الجرد',
+    purchasing: 'المشتريات',
+    suppliers: 'الموردون',
+    purchases: 'فواتير الشراء',
+    finance: 'المالية',
+    cash: 'الخزن',
+    expenses: 'المصروفات',
+    ledger: 'الحسابات العامة',
+    customers: 'العملاء',
+    shipping: 'الشحن',
+    orders: 'أوردرات الشحن',
+    carriers: 'شركات الشحن',
+    hr: 'الموظفون والمرتبات',
+    employees: 'الموظفون',
+    attendance: 'الحضور والانصراف',
+    payroll: 'المرتبات',
+    reports: 'التقارير',
+    sales: 'المبيعات',
+    pos: 'نقطة البيع',
+    invoices: 'الفواتير',
+    shifts: 'الورديات',
     users: 'المستخدمون',
     roles: 'الأدوار والصلاحيات',
     audit: 'سجل العمليات',
+    settings: 'الإعدادات',
+    notifications: 'الإشعارات',
+    sync: 'المزامنة مع الموقع',
+    backups: 'النسخ الاحتياطي',
     mySessions: 'جلساتي',
     changePassword: 'تغيير كلمة المرور',
     logout: 'تسجيل الخروج',
@@ -194,12 +227,13 @@ const arBase = {
   },
 };
 
-const ar = { ...arBase, ...arCatalog };
+const ar = { ...arBase, ...arCatalog, ...arPurchasing, ...arPos, ...arFinance, ...arShipping, ...arHr, ...arReports, ...arSettings, ...arSync, ...arBackup };
 
-type Dict = { [K in keyof typeof ar]: (typeof ar)[K] extends string ? string : { [P in keyof (typeof ar)[K]]: string } };
+type DeepStrings<T> = { [K in keyof T]: T[K] extends string ? string : DeepStrings<T[K]> };
+type Dict = DeepStrings<typeof ar>;
 
 const enBase = {
-  appName: 'SAADAWY ERP',
+  appName: 'Saadawy Store',
   language: 'العربية',
   themeLight: 'Light mode',
   themeDark: 'Dark mode',
@@ -241,9 +275,33 @@ const enBase = {
     barcodes: 'Barcode printing',
     inventory: 'Inventory',
     stocktake: 'Stocktaking',
+    purchasing: 'Purchasing',
+    suppliers: 'Suppliers',
+    purchases: 'Purchase invoices',
+    finance: 'Finance',
+    cash: 'Cash boxes',
+    expenses: 'Expenses',
+    ledger: 'General ledger',
+    customers: 'Customers',
+    shipping: 'Shipping',
+    orders: 'Shipping orders',
+    carriers: 'Carriers',
+    hr: 'People & payroll',
+    employees: 'Employees',
+    attendance: 'Attendance',
+    payroll: 'Payroll',
+    reports: 'Reports',
+    sales: 'Sales',
+    pos: 'Point of sale',
+    invoices: 'Invoices',
+    shifts: 'Shifts',
     users: 'Users',
     roles: 'Roles & permissions',
     audit: 'Audit log',
+    settings: 'Settings',
+    notifications: 'Notifications',
+    sync: 'Website sync',
+    backups: 'Backups',
     mySessions: 'My sessions',
     changePassword: 'Change password',
     logout: 'Sign out',
@@ -387,7 +445,7 @@ const enBase = {
   },
 };
 
-const en: Dict = { ...enBase, ...enCatalog };
+const en: Dict = { ...enBase, ...enCatalog, ...enPurchasing, ...enPos, ...enFinance, ...enShipping, ...enHr, ...enReports, ...enSettings, ...enSync, ...enBackup };
 
 export const resources = { ar: { translation: ar }, en: { translation: en } } as const;
 

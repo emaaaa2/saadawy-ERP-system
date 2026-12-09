@@ -331,7 +331,7 @@ export class ImportExportService {
     const stock = await this.products.stockByVariant(this.prisma, products.flatMap((p) => p.variants.map((v) => v.id)));
     const cols = COLUMNS.filter((c) => showCost || (c.key !== 'purchaseCost' && c.key !== 'profitPercent'));
     const wb = new ExcelJS.Workbook();
-    wb.creator = 'SAADAWY ERP';
+    wb.creator = 'Saadawy Store ERP';
     const ws = wb.addWorksheet('Products', { views: [{ rightToLeft: true, state: 'frozen', ySplit: 1 }] });
     ws.columns = cols.map((c) => ({ header: c.ar, key: c.key, width: Math.max(12, c.ar.length + 4) }));
     ws.getRow(1).font = { bold: true };

@@ -2,7 +2,9 @@ import { HttpStatus, Injectable } from '@nestjs/common';
 import { AuditService } from '../audit/audit.service';
 import { AppError } from '../common/errors';
 import { env } from '../config/env';
+import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { SettingsService } from '../settings/settings.service';
 import { burnPasswordCheck, hashPassword, passwordProblems, verifyPassword } from './password';
 import { SessionService } from './session.service';
 
@@ -15,6 +17,8 @@ export class AuthService {
     private readonly prisma: PrismaService,
     private readonly sessions: SessionService,
     private readonly audit: AuditService,
+    private readonly settings: SettingsService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   private async recordAttempt(username: string, userId: string | null, ip: string | undefined, success: boolean, reason?: string) {
@@ -24,8 +28,9 @@ export class AuthService {
   /** Login with per-account lockout and per-IP throttling (R22: protection against repeated attempts). */
   async login(rawUsername: string, password: string, ip: string | undefined, userAgent: string | undefined) {
     const cfg = env();
+    const security = await this.settings.get('system.security');
     const username = rawUsername.trim().toLowerCase();
-    const windowStart = new Date(Date.now() - cfg.LOGIN_LOCK_MINUTES * 60_000);
+    const windowStart = new Date(Date.now() - security.loginLockMinutes * 60_000);
 
     if (ip) {
       const ipFailures = await this.prisma.loginAttempt.count({
@@ -54,12 +59,12 @@ export class AuthService {
     const ok = await verifyPassword(user.passwordHash, password);
     if (!ok) {
       const failures = user.failedLoginCount + 1;
-      const lock = failures >= cfg.LOGIN_MAX_ATTEMPTS;
+      const lock = failures >= security.loginMaxAttempts;
       await this.prisma.$transaction(async (tx) => {
         await tx.user.update({
           where: { id: user.id },
           data: lock
-            ? { failedLoginCount: 0, lockedUntil: new Date(Date.now() + cfg.LOGIN_LOCK_MINUTES * 60_000) }
+            ? { failedLoginCount: 0, lockedUntil: new Date(Date.now() + security.loginLockMinutes * 60_000) }
             : { failedLoginCount: failures },
         });
         if (lock) {
@@ -67,7 +72,16 @@ export class AuthService {
             action: 'auth.account_locked',
             entityType: 'User',
             entityId: user.id,
-            after: { username, minutes: cfg.LOGIN_LOCK_MINUTES },
+            after: { username, minutes: security.loginLockMinutes },
+          });
+          await this.notifications.raiseSafe(tx, 'ACCOUNT_LOCKED', {
+            key: user.id,
+            titleAr: `الحساب "${user.displayName}" (${username}) اتقفل ${security.loginLockMinutes} دقيقة بعد ${security.loginMaxAttempts} محاولات دخول خاطئة${ip ? ` من ${ip}` : ''}`,
+            titleEn: `Account "${user.displayName}" (${username}) locked for ${security.loginLockMinutes} min after ${security.loginMaxAttempts} wrong passwords${ip ? ` from ${ip}` : ''}`,
+            link: '/users',
+            data: { ip: ip ?? null },
+            refType: 'User',
+            refId: user.id,
           });
         }
       });

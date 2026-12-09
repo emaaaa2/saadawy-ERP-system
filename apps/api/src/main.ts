@@ -8,8 +8,8 @@ async function bootstrap() {
   const config = env();
   process.env.TZ = config.TZ;
   const app = configureApp(await NestFactory.create(AppModule, { bufferLogs: false }));
-  // 0.0.0.0: reachable from cashier devices on the LAN (Caddy terminates HTTPS in production).
-  await app.listen(config.PORT, '0.0.0.0');
+  // Development: 0.0.0.0 (reachable from other devices). Master host: 127.0.0.1 behind Caddy, which serves HTTPS.
+  await app.listen(config.PORT, config.HOST);
   new Logger('Bootstrap').log(`SAADAWY API listening on :${config.PORT} (${config.NODE_ENV})`);
 }
 

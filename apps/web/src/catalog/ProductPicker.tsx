@@ -17,7 +17,7 @@ export interface Picked {
  * One field for scanner and keyboard (R08/R09): a scanned barcode (Enter) selects the exact variant immediately;
  * typing shows matching products by name or code to choose from.
  */
-export function ProductPicker({ onPick, autoFocus, placeholder }: { onPick: (p: Picked) => void; autoFocus?: boolean; placeholder?: string }) {
+export function ProductPicker({ onPick, autoFocus, placeholder, inputId, large }: { onPick: (p: Picked) => void; autoFocus?: boolean; placeholder?: string; inputId?: string; large?: boolean }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language as Locale;
   const [q, setQ] = useState('');
@@ -66,8 +66,9 @@ export function ProductPicker({ onPick, autoFocus, placeholder }: { onPick: (p: 
         <ScanBarcode className="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-stone-400" />
         <Input
           ref={inputRef}
+          id={inputId}
           autoFocus={autoFocus}
-          className="ps-9"
+          className={large ? "h-12 ps-10 text-lg" : "ps-9"}
           placeholder={placeholder ?? t('catalog.scanOrSearch')}
           value={q}
           onChange={(e) => {

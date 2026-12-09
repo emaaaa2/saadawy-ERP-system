@@ -4,6 +4,7 @@ import type { Response } from 'express';
 import { ALL_PERMISSIONS, type PermissionKey } from '@saadawy/shared';
 import { cookieSecure, env } from '../config/env';
 import { PrismaService } from '../prisma/prisma.service';
+import { SettingsService } from '../settings/settings.service';
 import { AuthUser, CSRF_COOKIE, SESSION_COOKIE } from './auth.types';
 
 const sha256 = (v: string) => createHash('sha256').update(v).digest('hex');
@@ -15,10 +16,21 @@ const TOUCH_EVERY_MS = 60_000;
  */
 @Injectable()
 export class SessionService {
-  constructor(private readonly prisma: PrismaService) {}
+  /** Last known session length (System settings); refreshed whenever a session is created or extended. */
+  private ttl = env().SESSION_TTL_HOURS * 3_600_000;
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly settings: SettingsService,
+  ) {}
 
   private ttlMs() {
-    return env().SESSION_TTL_HOURS * 3_600_000;
+    return this.ttl;
+  }
+
+  private async refreshTtl() {
+    this.ttl = (await this.settings.get('system.security')).sessionTtlHours * 3_600_000;
+    return this.ttl;
   }
 
   /** Signed double-submit CSRF token bound to the session token. */
@@ -35,6 +47,7 @@ export class SessionService {
 
   async create(userId: string, ip: string | undefined, userAgent: string | undefined) {
     const token = randomBytes(32).toString('base64url');
+    await this.refreshTtl();
     const session = await this.prisma.userSession.create({
       data: {
         userId,
@@ -76,6 +89,7 @@ export class SessionService {
 
     // Sliding idle timeout, written at most once a minute.
     if (now - session.lastSeenAt.getTime() > TOUCH_EVERY_MS) {
+      await this.refreshTtl();
       await this.prisma.userSession.update({
         where: { id: session.id },
         data: { lastSeenAt: new Date(now), expiresAt: new Date(now + this.ttlMs()) },
