@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, promises as fs } from 'node:fs';
+import { existsSync, promises as fs, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { INestApplication } from '@nestjs/common';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -102,7 +102,9 @@ describe.skipIf(!findTool('pg_dump'))('backups', () => {
     const manifest = row.manifest as { tables: Record<string, number>; files: { count: number }; database: { latestMigration: string } };
     expect(manifest.tables.products).toBe(1);
     expect(manifest.tables.users).toBe(await count('users'));
-    expect(manifest.database.latestMigration).toBe('20261205000200_backup');
+    // The newest folder under prisma/migrations (names sort by date).
+    const latest = readdirSync(resolve(__dirname, '../../../prisma/migrations'), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort().at(-1);
+    expect(manifest.database.latestMigration).toBe(latest);
     expect(b.files.count).toBeGreaterThanOrEqual(1);
     // Copies: identical bytes on the second device, same size in the cloud.
     expect(b.copies.map((c: { target: string; ok: boolean }) => [c.target, c.ok])).toEqual([

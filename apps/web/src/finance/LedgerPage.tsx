@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, RotateCcw, Trash2 } from 'lucide-react';
+import { Lock, LockOpen, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { Fragment, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
@@ -60,6 +60,8 @@ export function LedgerPage() {
     { key: 'manual', show: can('finance.accounts.manage') },
     { key: 'trialBalance', show: true },
     { key: 'incomeStatement', show: can('reports.view_profit') },
+    { key: 'balanceSheet', show: can('reports.view_profit') },
+    { key: 'periods', show: true },
   ] as const;
   const [tab, setTab] = useState<(typeof tabs)[number]['key']>('chart');
   return (
@@ -79,6 +81,8 @@ export function LedgerPage() {
       {tab === 'manual' && <ManualTab onPosted={() => setTab('entries')} />}
       {tab === 'trialBalance' && <TrialBalanceTab />}
       {tab === 'incomeStatement' && <IncomeTab />}
+      {tab === 'balanceSheet' && <BalanceSheetTab />}
+      {tab === 'periods' && <PeriodsTab />}
     </div>
   );
 }
@@ -580,5 +584,314 @@ function IncomeTab() {
         </CardContent>
       )}
     </Card>
+  );
+}
+
+interface BsGroup {
+  code: string;
+  nameAr: string;
+  nameEn: string;
+  total: string;
+  lines: { code: string; nameAr: string; nameEn: string; balance: string }[];
+}
+interface BalanceSheet {
+  at: string;
+  yearStart: string;
+  assets: BsGroup[];
+  liabilities: BsGroup[];
+  equity: BsGroup[];
+  profitEarlierYears: string;
+  profitThisYear: string;
+  totalAssets: string;
+  totalLiabilities: string;
+  totalEquity: string;
+  totalLiabilitiesAndEquity: string;
+  balanced: boolean;
+}
+
+/** Balance sheet at a date: assets on one side, liabilities + equity (with profit to date) on the other. */
+function BalanceSheetTab() {
+  const { t, i18n } = useTranslation();
+  const locale = i18n.language as Locale;
+  const [at, setAt] = useState(today());
+  const q = useQuery({ queryKey: ['balance-sheet', at], queryFn: ({ signal }) => api.get<BalanceSheet>(`/ledger/balance-sheet?${at ? `at=${at}` : ''}`, signal) });
+  const d = q.data;
+  const nm = (x: { nameAr: string; nameEn: string | null }) => (locale === 'en' && x.nameEn ? x.nameEn : x.nameAr);
+  const money = (v: string) => <span className={cn('tabular', Number(v) < 0 && 'text-red-700')}>{formatMoney(v, locale)}</span>;
+  const groups = (gs: BsGroup[]) =>
+    gs.map((g) => (
+      <div key={g.code} className="py-1">
+        <div className="flex justify-between border-b border-stone-100 py-1.5 font-semibold">
+          <span>{nm(g)}</span>
+          {money(g.total)}
+        </div>
+        {g.lines.length > 1 &&
+          g.lines.map((l) => (
+            <div key={l.code} className="flex justify-between py-1 ps-5 text-sm text-stone-600">
+              <span>{nm(l)}</span>
+              {money(l.balance)}
+            </div>
+          ))}
+      </div>
+    ));
+  const total = (label: string, v: string) => (
+    <div className="mt-2 flex justify-between rounded-md bg-stone-100 p-2.5 font-bold dark:bg-stone-800">
+      <span>{label}</span>
+      {money(v)}
+    </div>
+  );
+  return (
+    <Card>
+      <div className="flex flex-wrap items-end gap-3 border-b border-stone-200 p-3">
+        <Field label={t('ledger.at')}>
+          <Input type="date" dir="ltr" value={at} onChange={(e) => setAt(e.target.value)} />
+        </Field>
+        {d && <div className={cn('pb-2 text-sm font-semibold', d.balanced ? 'text-sage' : 'text-red-700')}>{d.balanced ? t('ledger.bsBalanced') : t('ledger.notBalanced')}</div>}
+      </div>
+      {d && (
+        <CardContent className="grid gap-6 pt-4 md:grid-cols-2">
+          <section>
+            <h3 className="mb-1 text-base font-bold">{t('ledger.assets')}</h3>
+            {d.assets.length ? groups(d.assets) : <p className="py-2 text-sm text-stone-500">—</p>}
+            {total(t('ledger.totalAssets'), d.totalAssets)}
+          </section>
+          <section>
+            <h3 className="mb-1 text-base font-bold">{t('ledger.liabilities')}</h3>
+            {d.liabilities.length ? groups(d.liabilities) : <p className="py-2 text-sm text-stone-500">—</p>}
+            {total(t('ledger.totalLiabilities'), d.totalLiabilities)}
+            <h3 className="mb-1 mt-5 text-base font-bold">{t('ledger.equity')}</h3>
+            {groups(d.equity)}
+            <div className="flex justify-between border-b border-stone-100 py-1.5 font-semibold">
+              <span>{t('ledger.profitEarlierYears')}</span>
+              {money(d.profitEarlierYears)}
+            </div>
+            <div className="flex justify-between border-b border-stone-100 py-1.5 font-semibold">
+              <span>{t('ledger.profitThisYear', { from: formatDate(d.yearStart, locale) })}</span>
+              {money(d.profitThisYear)}
+            </div>
+            {total(t('ledger.totalEquity'), d.totalEquity)}
+            {total(t('ledger.totalLiabilitiesAndEquity'), d.totalLiabilitiesAndEquity)}
+          </section>
+        </CardContent>
+      )}
+    </Card>
+  );
+}
+
+interface Periods {
+  closedThrough: string | null;
+  today: string;
+  history: { id: string; closedThrough: string; note: string | null; closedByName: string | null; createdAt: string; active: boolean; reopenedAt: string | null; reopenedByName: string | null; reopenReason: string | null }[];
+}
+interface CloseCheck {
+  ready: boolean;
+  pendingExpenses: { id: string; number: string; date: string; amount: string }[];
+  draftPayroll: { id: string; number: string; month: string }[];
+}
+
+/** Last day of the previous month (Cairo), the usual date to close through. */
+const lastMonthEnd = () => {
+  const [y, m] = today().split('-').map(Number) as [number, number];
+  return new Date(Date.UTC(y, m - 1, 0)).toISOString().slice(0, 10);
+};
+
+/** Month close: lock the books through a date so nothing can be recorded on or before it. */
+function PeriodsTab() {
+  const { t, i18n } = useTranslation();
+  const locale = i18n.language as Locale;
+  const { can } = useAuth();
+  const qc = useQueryClient();
+  const periods = useQuery({ queryKey: ['periods'], queryFn: ({ signal }) => api.get<Periods>('/ledger/periods', signal) });
+  const [through, setThrough] = useState(lastMonthEnd());
+  const [note, setNote] = useState('');
+  const [confirming, setConfirming] = useState(false);
+  const [reopening, setReopening] = useState(false);
+  const canClose = can('finance.period.close');
+  const check = useQuery({
+    queryKey: ['period-check', through],
+    queryFn: ({ signal }) => api.get<CloseCheck>(`/ledger/periods/check?through=${through}`, signal),
+    enabled: canClose && !!through,
+  });
+  const refresh = () => {
+    for (const k of ['periods', 'period-check']) void qc.invalidateQueries({ queryKey: [k] });
+  };
+  const close = useMutation({
+    mutationFn: () => api.post<{ closedThrough: string }>('/ledger/periods/close', { through, note: note || null }),
+    onSuccess: (r) => {
+      toast.success(t('ledger.closed_ok', { date: formatDate(r.closedThrough, locale) }));
+      setConfirming(false);
+      setNote('');
+      refresh();
+    },
+    onError: (e) => {
+      setConfirming(false);
+      errorToast(e, t('common.error'));
+      refresh();
+    },
+  });
+  const p = periods.data;
+  const tooLate = !!p && through >= p.today;
+  const alreadyClosed = !!p?.closedThrough && through <= p.closedThrough;
+  return (
+    <div className="grid gap-4">
+      <Card>
+        <CardContent className="flex flex-wrap items-center gap-3 pt-5">
+          {p?.closedThrough ? <Lock className="size-5 text-gold" /> : <LockOpen className="size-5 text-stone-400" />}
+          <div className="flex-1">
+            <p className="font-semibold">{p?.closedThrough ? t('ledger.closedThrough', { date: formatDate(p.closedThrough, locale) }) : t('ledger.noClose')}</p>
+            <p className="text-sm text-stone-500">{t('ledger.closeHint')}</p>
+          </div>
+          {p?.closedThrough && can('finance.period.reopen') && (
+            <Button variant="outline" onClick={() => setReopening(true)}>
+              <LockOpen />
+              {t('ledger.reopen')}
+            </Button>
+          )}
+        </CardContent>
+      </Card>
+
+      {canClose && (
+        <Card>
+          <CardContent className="grid gap-3 pt-5">
+            <h3 className="font-semibold">{t('ledger.closeTitle')}</h3>
+            <div className="flex flex-wrap items-end gap-3">
+              <Field label={t('ledger.closeThrough')}>
+                <Input type="date" dir="ltr" value={through} max={p?.today} onChange={(e) => setThrough(e.target.value)} />
+              </Field>
+              <div className="min-w-64 flex-1">
+                <Field label={t('ledger.closeNote')}>
+                  <Input value={note} onChange={(e) => setNote(e.target.value)} />
+                </Field>
+              </div>
+              <Button onClick={() => setConfirming(true)} disabled={!through || tooLate || alreadyClosed || !check.data?.ready || close.isPending}>
+                <Lock />
+                {t('ledger.close')}
+              </Button>
+            </div>
+            {tooLate && <p className="text-sm text-red-700">{t('ledger.closeTooLate')}</p>}
+            {alreadyClosed && <p className="text-sm text-stone-600">{t('ledger.closeAlready')}</p>}
+            {!tooLate && !alreadyClosed && check.data && !check.data.ready && (
+              <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+                <p className="mb-1 font-semibold">{t('ledger.closeBlocked')}</p>
+                <ul className="list-inside list-disc">
+                  {check.data.pendingExpenses.length > 0 && <li>{t('ledger.blockExpenses', { count: check.data.pendingExpenses.length, list: check.data.pendingExpenses.slice(0, 5).map((e) => e.number).join('، ') })}</li>}
+                  {check.data.draftPayroll.length > 0 && <li>{t('ledger.blockPayroll', { list: check.data.draftPayroll.map((r) => r.month).join('، ') })}</li>}
+                </ul>
+              </div>
+            )}
+            {!tooLate && !alreadyClosed && check.data?.ready && <p className="text-sm text-sage">{t('ledger.closeReady')}</p>}
+          </CardContent>
+        </Card>
+      )}
+
+      {(p?.history.length ?? 0) > 0 && (
+        <Card>
+          <Table>
+            <thead>
+              <Tr className="hover:bg-transparent">
+                <Th>{t('ledger.closeThrough')}</Th>
+                <Th>{t('ledger.closedBy')}</Th>
+                <Th>{t('ledger.closeNote')}</Th>
+                <Th>{t('ledger.status')}</Th>
+              </Tr>
+            </thead>
+            <tbody>
+              {p!.history.map((h) => (
+                <Tr key={h.id}>
+                  <Td className="tabular">{formatDate(h.closedThrough, locale)}</Td>
+                  <Td>
+                    {h.closedByName ?? '—'}
+                    <div className="text-xs text-stone-500">{formatDate(h.createdAt, locale)}</div>
+                  </Td>
+                  <Td className="text-sm">{h.note ?? '—'}</Td>
+                  <Td>
+                    {h.reopenedAt ? (
+                      <div>
+                        <Badge tone="warning">{t('ledger.reopened')}</Badge>
+                        <div className="text-xs text-stone-500">
+                          {h.reopenedByName} · {formatDate(h.reopenedAt, locale)} — {h.reopenReason}
+                        </div>
+                      </div>
+                    ) : h.active ? (
+                      <Badge tone="success">{t('ledger.activeClose')}</Badge>
+                    ) : (
+                      <Badge>{t('ledger.olderClose')}</Badge>
+                    )}
+                  </Td>
+                </Tr>
+              ))}
+            </tbody>
+          </Table>
+        </Card>
+      )}
+
+      {confirming && (
+        <Dialog open onOpenChange={(o) => !o && setConfirming(false)}>
+          <DialogContent className="max-w-md">
+            <DialogHeader>
+              <DialogTitle>{t('ledger.closeConfirmTitle', { date: formatDate(through, locale) })}</DialogTitle>
+            </DialogHeader>
+            <p className="text-sm text-stone-600">{t('ledger.closeConfirm')}</p>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setConfirming(false)}>
+                {t('common.cancel')}
+              </Button>
+              <Button onClick={() => close.mutate()} disabled={close.isPending}>
+                <Lock />
+                {t('ledger.close')}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
+      {reopening && p?.closedThrough && <ReopenDialog date={p.closedThrough} onClose={() => setReopening(false)} onDone={refresh} />}
+    </div>
+  );
+}
+
+function ReopenDialog({ date, onClose, onDone }: { date: string; onClose: () => void; onDone: () => void }) {
+  const { t, i18n } = useTranslation();
+  const locale = i18n.language as Locale;
+  const [reason, setReason] = useState('');
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const reopen = useMutation({
+    mutationFn: () => api.post<{ closedThrough: string | null }>('/ledger/periods/reopen', { reason }),
+    onSuccess: () => {
+      toast.success(t('ledger.reopened_ok'));
+      onDone();
+      onClose();
+    },
+    onError: (e) => setErrors(errorToast(e, t('common.error'))),
+  });
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="max-w-md">
+        <DialogHeader>
+          <DialogTitle>{t('ledger.reopenTitle', { date: formatDate(date, locale) })}</DialogTitle>
+        </DialogHeader>
+        <p className="text-sm text-stone-600">{t('ledger.reopenHint')}</p>
+        <form
+          className="grid gap-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            setErrors({});
+            reopen.mutate();
+          }}
+        >
+          <Field label={t('ledger.reopenReason')} error={errors.reason}>
+            <Input autoFocus value={reason} onChange={(e) => setReason(e.target.value)} required minLength={5} />
+          </Field>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={onClose}>
+              {t('common.cancel')}
+            </Button>
+            <Button type="submit" disabled={reopen.isPending || reason.trim().length < 5}>
+              <LockOpen />
+              {t('ledger.reopen')}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   );
 }

@@ -336,6 +336,33 @@ X-CSRF-Token: …
   - `PATCH orders?order_number=eq.… {status}`.
 - **الإعداد:** `sync.website = {enabled, pushStock, pushPrices, pullOrders, pushOrderStatus}`. البيئة: `WEBSITE_SUPABASE_URL`، و`WEBSITE_SUPABASE_SERVICE_ROLE_KEY`، و`WEBSITE_ADAPTER=supabase|fake` (`fake` للتجربة بس ومرفوض في التشغيل الفعلي).
 
+## 19. الموارد البشرية: الإجازة السنوية وتقارير الموظفين (2026-12-09)
+| Method | Path | ملاحظات |
+|---|---|---|
+| PUT | `/attendance` | `status` بقى يقبل `ANNUAL_LEAVE` كمان. لو رصيد السنة خلص: `LEAVE_BALANCE` 409، والتفاصيل `{entitlement, taken, remaining, employeeId}` |
+| GET | `/employees/:id/leave?year=` | `hr.employees.manage`: الرد `{year, entitlement, taken, remaining}`. لو السنة مش متحددة، بتبقى السنة الحالية |
+| POST / PATCH | `/employees` | `annualLeaveDays` من 0 لـ 60، أو `null` عشان ياخد الافتراضي. محتاجة صلاحية المرتبات زي باقي بيانات الأجر |
+| PUT | `/settings/payroll.rules` | `annualLeaveDays` (الافتراضي 21) |
+| GET | `/reports/hr.leaveBalances`، `/reports/hr.advances`، `/reports/hr.employeeExpenses` | تقارير الموظفين الجديدة |
+
+## 18. المالية: الإقفال والميزانية والاسترداد (2026-12-09)
+| Method | Path | ملاحظات |
+|---|---|---|
+| GET | `/ledger/balance-sheet?at=` | `finance.ledger.view` + `reports.view_profit`. الأصول والخصوم وحقوق الملكية في تاريخ (الافتراضي النهارده)، مجمعة تحت الحسابات الرئيسية. فيها `profitEarlierYears` و`profitThisYear` (السنة المالية = السنة الميلادية)، و`balanced` |
+| GET | `/ledger/periods` | `finance.ledger.view`: `{closedThrough, today, history[]}` |
+| GET | `/ledger/periods/check?through=` | `finance.period.close`: اللي يمنع الإقفال، `{ready, pendingExpenses[], draftPayroll[]}` |
+| POST | `/ledger/periods/close` | `finance.period.close`، والـ body `{through, note?}`. الأخطاء: `VALIDATION_FAILED` 422 (النهارده أو بعده)، `ALREADY_CLOSED` 409، `PERIOD_NOT_READY` 409 (فيها نفس تفاصيل check) |
+| POST | `/ledger/periods/reopen` | `finance.period.reopen` (المالك بس)، والـ body `{reason}`. بيفتح آخر إقفال. `NOT_CLOSED` 409 لو مفيش إقفال |
+| (أي قيد) | | قيد بتاريخ في فترة مقفولة ← `PERIOD_CLOSED` 409 فيها `{closedThrough, date}`. ده بيشمل المصروف (وقت تسجيله)، والقيد اليدوي، والمرتبات، وتسوية شركة الشحن. وكمان trigger في قاعدة البيانات بيرفضه |
+| POST | `/ledger/entries/:id/reverse` | لو تاريخ القيد في فترة مقفولة، العكس بيتسجل بتاريخ النهارده |
+| GET | `/expenses/employee-options` | `finance.expenses.create`: موظفين فروع المستخدم اللي خدمتهم ما انتهتش `{id, code, name}` |
+| POST | `/expenses` | `employeeId` بيتأكد إنه موجود (وإلا `VALIDATION_FAILED` 422). المصروف ورد القائمة فيهم `employee: {id, code, name} \| null` |
+| POST | `/suppliers/:id/refunds` | `suppliers.manage`، والـ body `{accountId, amount, reference?, notes?}`. قيد مدين الخزنة ودائن الموردين، والخزنة بتزيد، ورقم المستند `SRF-…`. الأخطاء: `NOTHING_TO_REFUND` 409، و`OVER_REFUND` 409 فيها `{owesUs}` |
+| GET | `/suppliers/:id`، `/suppliers/:id/payments` | `totals.refunds`، و`kind: PAYMENT \| REFUND` لكل حركة |
+| GET | `/orders/:id` | `invoice: {id, number, returnedTotal, returnable}`. المرتجع بعد التسليم بيتعمل بـ `POST /returns` على الفاتورة دي |
+
+الصلاحيات الجديدة: `finance.period.close` (للمالك والمحاسب) و`finance.period.reopen` (للمالك بس). الأدوار الموجودة بتاخدها من الـ migration.
+
 ## 17. نواقص الشغل اليومي (2026-12-09)
 | Method | Path | ملاحظات |
 |---|---|---|

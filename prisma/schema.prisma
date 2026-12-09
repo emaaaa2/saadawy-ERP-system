@@ -172,6 +172,7 @@ enum FinancialTxnType {
   REFUND
   EXPENSE
   SUPPLIER_PAYMENT
+  SUPPLIER_REFUND
   CARRIER_SETTLEMENT
   TRANSFER_OUT
   TRANSFER_IN
@@ -204,8 +205,9 @@ enum EmployeeStatus {
 enum AttendanceStatus {
   PRESENT
   ABSENT
-  LEAVE
+  LEAVE // monthly day off (counted against monthlyLeaveDays)
   HOLIDAY
+  ANNUAL_LEAVE // paid, taken from the yearly balance
 }
 
 enum PayrollAdjustmentType {
@@ -848,7 +850,9 @@ model Supplier {
 // Money paid to a supplier (optionally against one purchase invoice).
 model SupplierPayment {
   id             String   @id @default(uuid(7)) @db.Uuid
-  number         String   @unique // SPY-01-000001
+  number         String   @unique // SPY-01-000001 (payment) / SRF-01-000001 (refund)
+  // PAYMENT: we pay the supplier. REFUND: the supplier pays us back what they owe (e.g. after a purchase return).
+  kind           String   @default("PAYMENT") @db.VarChar(10)
   supplierId     String   @db.Uuid
   purchaseId     String?  @db.Uuid
   accountId      String   @db.Uuid
@@ -1396,6 +1400,22 @@ model JournalEntry {
   @@map("journal_entries")
 }
 
+// Period close: no journal entry may be dated on or before the latest active close (trigger in migration
+// 20261209000100_period_close). Reopening marks the close, never deletes it, so the history stays.
+model PeriodClose {
+  id            String    @id @default(uuid(7)) @db.Uuid
+  closedThrough DateTime  @db.Date
+  note          String?
+  closedById    String    @db.Uuid
+  createdAt     DateTime  @default(now()) @db.Timestamptz(3)
+  reopenedAt    DateTime? @db.Timestamptz(3)
+  reopenedById  String?   @db.Uuid
+  reopenReason  String?
+
+  @@index([closedThrough])
+  @@map("period_closes")
+}
+
 // Constraint trigger (constraints.sql): Σ debit = Σ credit per entry, debit/credit ≥ 0, exactly one > 0.
 model JournalLine {
   id                String  @id @default(uuid(7)) @db.Uuid
@@ -1533,6 +1553,7 @@ model Employee {
   baseSalary        Decimal        @db.Decimal(14, 2)
   dailyHours        Decimal?       @db.Decimal(4, 2) // null = settings default (12)
   monthlyLeaveDays  Int? // null = settings default (4)
+  annualLeaveDays   Int? // yearly paid leave; null = settings default (21)
   commissionPercent Decimal?       @db.Decimal(5, 2)
   status            EmployeeStatus @default(ACTIVE)
   notes             String?

@@ -7,6 +7,7 @@ import { PurchasesService } from './purchases.service';
 import {
   listPurchasesSchema,
   paymentSchema,
+  refundSchema,
   purchaseReturnSchema,
   purchaseSchema,
   receiveSchema,
@@ -62,6 +63,13 @@ export class SuppliersController {
   @RequirePermission('suppliers.manage')
   pay(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() body: unknown, @Req() req: AppRequest) {
     return this.suppliers.pay(user, auditCtx(req), parse(uuid, id), parse(paymentSchema, body));
+  }
+
+  /** Cash back from a supplier who owes us (after a purchase return). */
+  @Post(':id/refunds')
+  @RequirePermission('suppliers.manage')
+  refund(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() body: unknown, @Req() req: AppRequest) {
+    return this.suppliers.refund(user, auditCtx(req), parse(uuid, id), parse(refundSchema, body));
   }
 }
 

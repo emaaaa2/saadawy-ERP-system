@@ -235,6 +235,9 @@ export function RulesDialog({ onClose }: { onClose: () => void }) {
             <Field label={t('payroll.monthlyLeaveDays')}>
               <Input dir="ltr" inputMode="numeric" value={v.monthlyLeaveDays} onChange={(e) => set({ monthlyLeaveDays: num(e.target.value) })} />
             </Field>
+            <Field label={t('payroll.annualLeaveDays')}>
+              <Input dir="ltr" inputMode="numeric" value={v.annualLeaveDays ?? 21} onChange={(e) => set({ annualLeaveDays: num(e.target.value) })} />
+            </Field>
             <Field label={t('payroll.workStart')}>
               <Input type="time" dir="ltr" value={v.workStart} onChange={(e) => set({ workStart: e.target.value })} />
             </Field>
@@ -816,6 +819,7 @@ function PayslipDialog({ run, line, onClose }: { run: PayrollRun; line: PayrollL
         <div className="col-span-2 text-xs text-stone-500">
           {t('payroll.rates', { daily: formatMoney(b.rates.daily, locale), hourly: formatMoney(b.rates.hourly, locale) })} ·{' '}
           {(['PRESENT', 'ABSENT', 'LEAVE'] as const).map((s) => `${t(`attendance.st.${s}`)} ${b.attendance?.[s.toLowerCase() as 'present' | 'absent' | 'leave'] ?? 0}`).join(' · ')}
+          {b.attendance?.annualLeave ? ` · ${t('attendance.st.ANNUAL_LEAVE')} ${b.attendance.annualLeave}` : ''}
         </div>
       </div>
       {[

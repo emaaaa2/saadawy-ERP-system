@@ -95,7 +95,7 @@ export interface OrderDetail extends Omit<OrderRow, '_count'> {
   }[];
   statusHistory: { id: string; fromStatus: OrderStatus | null; toStatus: OrderStatus; collectionStatus: CollectionStatus | null; note: string | null; userName: string | null; createdAt: string }[];
   payments: { id: string; amount: string; reference: string | null; createdAt: string; userName: string | null; method: { nameAr: string; nameEn: string | null }; financialAccount: { name: string } }[];
-  invoice: { id: string; number: string } | null;
+  invoice: { id: string; number: string; returnedTotal: string; returnable: boolean } | null;
   settlementLines: { id: string; collected: string; fee: string; settlement: { id: string; number: string; settlementDate: string } }[];
 }
 

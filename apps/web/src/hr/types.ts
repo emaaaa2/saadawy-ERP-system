@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { api } from '@/api';
 
 export type EmployeeStatus = 'ACTIVE' | 'ON_LEAVE' | 'SUSPENDED' | 'TERMINATED';
-export type AttendanceStatus = 'PRESENT' | 'ABSENT' | 'LEAVE' | 'HOLIDAY';
+export type AttendanceStatus = 'PRESENT' | 'ABSENT' | 'LEAVE' | 'HOLIDAY' | 'ANNUAL_LEAVE';
 export type RunStatus = 'DRAFT' | 'APPROVED' | 'PAID';
 export type AdjustmentType = 'ALLOWANCE' | 'BONUS' | 'COMMISSION' | 'OVERTIME' | 'OTHER_ADDITION' | 'PENALTY' | 'DEDUCTION' | 'ADVANCE';
 export const ADDITION_TYPES: AdjustmentType[] = ['ALLOWANCE', 'BONUS', 'COMMISSION', 'OVERTIME', 'OTHER_ADDITION'];
@@ -20,6 +20,7 @@ export interface Employee {
   baseSalary: string | null; // null when the viewer has no payroll rights
   dailyHours: string | null;
   monthlyLeaveDays: number | null;
+  annualLeaveDays: number | null;
   commissionPercent: string | null;
   status: EmployeeStatus;
   notes: string | null;
@@ -66,7 +67,7 @@ export interface Breakdown {
   rates: { daily: string; hourly: string; minute: string };
   items: PayrollItem[];
   advances: string;
-  attendance: { present: number; absent: number; leave: number; holiday: number };
+  attendance: { present: number; absent: number; leave: number; holiday: number; annualLeave?: number };
   salary: string;
 }
 
@@ -110,6 +111,7 @@ export interface PayrollRules {
   daysPerMonth: number;
   dailyHours: number;
   monthlyLeaveDays: number;
+  annualLeaveDays: number;
   workStart: string;
   absence: { enabled: boolean; days: number };
   late: { enabled: boolean; graceMinutes: number; multiplier: number };
@@ -120,7 +122,7 @@ export interface PayrollRules {
 
 export const employeeTone: Record<EmployeeStatus, 'success' | 'warning' | 'danger' | 'muted'> = { ACTIVE: 'success', ON_LEAVE: 'warning', SUSPENDED: 'danger', TERMINATED: 'muted' };
 export const runTone: Record<RunStatus, 'warning' | 'default' | 'success'> = { DRAFT: 'warning', APPROVED: 'default', PAID: 'success' };
-export const attendanceTone: Record<AttendanceStatus, 'success' | 'danger' | 'warning' | 'muted'> = { PRESENT: 'success', ABSENT: 'danger', LEAVE: 'warning', HOLIDAY: 'muted' };
+export const attendanceTone: Record<AttendanceStatus, 'success' | 'danger' | 'warning' | 'muted'> = { PRESENT: 'success', ABSENT: 'danger', LEAVE: 'warning', HOLIDAY: 'muted', ANNUAL_LEAVE: 'success' };
 
 /** Today / this month in Cairo. */
 export const cairoToday = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Cairo' });

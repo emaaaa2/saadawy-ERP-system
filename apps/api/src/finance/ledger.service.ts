@@ -9,7 +9,8 @@ import { auditCtx, CurrentUser, RequirePermission } from '../auth/decorators';
 import { AppError } from '../common/errors';
 import { conflict, notFound, parse, uuid } from '../common/validation';
 import { PrismaService } from '../prisma/prisma.service';
-import { ACCOUNTS, postJournal } from './ledger';
+import { monthRange } from '../hr/payroll.formula';
+import { ACCOUNTS, cairoDate, closedThrough, isoDate, postJournal } from './ledger';
 
 const D = (v: { toString(): string } | string | number) => new Prisma.Decimal(v.toString());
 const money = z
@@ -186,12 +187,15 @@ export class LedgerService {
       if (e.refType !== 'MANUAL') throw conflict('NOT_MANUAL', 'هذا القيد ناتج عن مستند؛ يُعكس من خلال المستند نفسه (مرتجع/إلغاء/تسوية)');
       if (e.reversedBy) throw conflict('ALREADY_REVERSED', `القيد معكوس بالفعل بالقيد ${e.reversedBy.number}`);
       if (e.reversesId) throw conflict('IS_REVERSAL', 'لا يمكن عكس قيد عكسي');
+      // Same date as the wrong entry, so no period report shows the mistake without its correction —
+      // unless that period is closed: then the correction lands today (the closed month stays as it was reported).
+      const locked = await closedThrough(tx);
+      const inClosed = !!locked && e.entryDate.getTime() <= locked.getTime();
       const entryId = await postJournal(tx, {
-        // Same date as the wrong entry: no period report ever shows the mistake without its correction.
-        date: e.entryDate,
+        date: inClosed ? cairoDate() : e.entryDate,
         refType: 'MANUAL',
         refId: e.refId,
-        memo: `عكس ${e.number}: ${reason}`,
+        memo: `عكس ${e.number}${inClosed ? ` (فترته مقفولة؛ العكس بتاريخ اليوم)` : ''}: ${reason}`,
         createdById: user.id,
         lines: e.lines.map((l) => ({ account: l.ledgerAccount.code, debit: l.credit, credit: l.debit, supplierId: l.supplierId ?? undefined })),
       });
@@ -249,6 +253,174 @@ export class LedgerService {
       closingCredit: total('closingCredit'),
     };
     return { from: from ?? null, to: to ?? null, lines, totals, balanced: totals.closingDebit === totals.closingCredit && totals.periodDebit === totals.periodCredit };
+  }
+
+  /** Period-close state: the active lock and the full history (closes and reopens). */
+  async periods() {
+    const rows = await this.prisma.periodClose.findMany({ orderBy: { createdAt: 'desc' }, take: 100 });
+    const ids = [...new Set(rows.flatMap((r) => [r.closedById, r.reopenedById]).filter((x): x is string => !!x))];
+    const users = new Map((await this.prisma.user.findMany({ where: { id: { in: ids } }, select: { id: true, displayName: true } })).map((u) => [u.id, u.displayName]));
+    const locked = await closedThrough(this.prisma);
+    return {
+      closedThrough: locked ? isoDate(locked) : null,
+      today: isoDate(cairoDate()),
+      history: rows.map((r) => ({
+        id: r.id,
+        closedThrough: isoDate(r.closedThrough),
+        note: r.note,
+        closedByName: users.get(r.closedById) ?? null,
+        createdAt: r.createdAt,
+        active: !r.reopenedAt && !!locked && r.closedThrough.getTime() === locked.getTime(),
+        reopenedAt: r.reopenedAt,
+        reopenedByName: r.reopenedById ? users.get(r.reopenedById) ?? null : null,
+        reopenReason: r.reopenReason,
+      })),
+    };
+  }
+
+  /**
+   * What would stop closing through a date: documents dated inside the period that still have to post to the ledger
+   * (after the close they could never post). Pending expenses post on their own date; draft payroll on the month end.
+   */
+  async closeCheck(db: PrismaService | Prisma.TransactionClient, through: Date) {
+    const [expenses, runs] = await Promise.all([
+      db.expense.findMany({ where: { approval: 'PENDING', expenseDate: { lte: through } }, select: { id: true, number: true, expenseDate: true, amount: true }, orderBy: { expenseDate: 'asc' }, take: 50 }),
+      db.payrollRun.findMany({ where: { status: 'DRAFT' }, select: { id: true, number: true, month: true } }),
+    ]);
+    const payroll = runs.filter((r) => monthRange(r.month).end.getTime() <= through.getTime());
+    return {
+      pendingExpenses: expenses.map((e) => ({ id: e.id, number: e.number, date: isoDate(e.expenseDate), amount: e.amount.toFixed(2) })),
+      draftPayroll: payroll.map((r) => ({ id: r.id, number: r.number, month: r.month })),
+      ready: expenses.length === 0 && payroll.length === 0,
+    };
+  }
+
+  async checkClose(through: Date) {
+    const locked = await closedThrough(this.prisma);
+    return { ...(await this.closeCheck(this.prisma, through)), closedThrough: locked ? isoDate(locked) : null };
+  }
+
+  /** Close the books through a date: no entry can be dated on or before it any more (database-enforced). */
+  async close(user: AuthUser, ctx: AuditContext, through: Date, note?: string | null) {
+    return this.prisma.$transaction(
+      async (tx) => {
+        // One close at a time: posting reads the lock, closing serialises on this advisory lock.
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('period_close'))`;
+        const today = cairoDate();
+        if (through.getTime() >= today.getTime()) throw new AppError('VALIDATION_FAILED', 'لا يمكن إقفال اليوم أو تاريخ بعده؛ اختر تاريخًا قبل النهارده', HttpStatus.UNPROCESSABLE_ENTITY, { fields: { through: 'تاريخ قبل النهارده' } });
+        const locked = await closedThrough(tx);
+        if (locked && through.getTime() <= locked.getTime()) throw conflict('ALREADY_CLOSED', `الفترة مقفولة بالفعل لحد ${isoDate(locked)}`, { closedThrough: isoDate(locked) });
+        const check = await this.closeCheck(tx, through);
+        if (!check.ready) {
+          const parts = [
+            check.pendingExpenses.length ? `${check.pendingExpenses.length} مصروف مستني اعتماد` : '',
+            check.draftPayroll.length ? `مرتبات ${check.draftPayroll.map((r) => r.month).join('، ')} لسه ما اتعتمدتش` : '',
+          ].filter(Boolean);
+          throw conflict('PERIOD_NOT_READY', `قبل الإقفال: ${parts.join('، و')}`, check);
+        }
+        const tb = await this.trialBalanceIn(tx, through);
+        if (!tb.balanced) throw new AppError('UNBALANCED_LEDGER', 'ميزان المراجعة غير متزن؛ لا يمكن الإقفال', HttpStatus.CONFLICT);
+        const c = await tx.periodClose.create({ data: { closedThrough: through, note: note ?? null, closedById: user.id } });
+        await this.audit.record(tx, ctx, { action: 'period.close', entityType: 'PeriodClose', entityId: c.id, before: { closedThrough: locked ? isoDate(locked) : null }, after: { closedThrough: isoDate(through), note: note ?? null, totals: tb.totals } });
+        return { id: c.id, closedThrough: isoDate(through) };
+      },
+      { isolationLevel: 'Serializable' },
+    );
+  }
+
+  /** Reopen the latest close only (the lock falls back to the close before it). Reason required and audited. */
+  async reopen(user: AuthUser, ctx: AuditContext, reason: string) {
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('period_close'))`;
+      const latest = await tx.periodClose.findFirst({ where: { reopenedAt: null }, orderBy: { closedThrough: 'desc' } });
+      if (!latest) throw conflict('NOT_CLOSED', 'مفيش فترة مقفولة');
+      await tx.periodClose.update({ where: { id: latest.id }, data: { reopenedAt: new Date(), reopenedById: user.id, reopenReason: reason } });
+      const now = await closedThrough(tx);
+      await this.audit.record(tx, ctx, { action: 'period.reopen', entityType: 'PeriodClose', entityId: latest.id, before: { closedThrough: isoDate(latest.closedThrough) }, after: { closedThrough: now ? isoDate(now) : null }, reason });
+      return { reopened: isoDate(latest.closedThrough), closedThrough: now ? isoDate(now) : null };
+    });
+  }
+
+  private async trialBalanceIn(tx: Prisma.TransactionClient, to: Date) {
+    const [r] = await tx.$queryRaw<{ d: Prisma.Decimal | null; c: Prisma.Decimal | null }[]>`
+      SELECT SUM(l.debit) AS d, SUM(l.credit) AS c FROM journal_lines l JOIN journal_entries e ON e.id = l."entryId" WHERE e."entryDate" <= ${to}::date`;
+    const d = r?.d ?? D(0);
+    const c = r?.c ?? D(0);
+    return { balanced: d.equals(c), totals: { debit: d.toFixed(2), credit: c.toFixed(2) } };
+  }
+
+  /**
+   * Balance sheet at a date (financial year = calendar year). There are no closing entries, so equity shows
+   * profit of earlier years and profit of this year computed from revenue and expense accounts.
+   * Assets = liabilities + equity always holds when the ledger balances.
+   */
+  async balanceSheet(at?: Date) {
+    const date = at ?? cairoDate();
+    const yearStart = new Date(Date.UTC(date.getUTCFullYear(), 0, 1));
+    const accounts = await this.prisma.ledgerAccount.findMany({ orderBy: { code: 'asc' }, include: { children: { select: { id: true } } } });
+    const rows = await this.prisma.$queryRaw<{ id: string; d: Prisma.Decimal; c: Prisma.Decimal; dy: Prisma.Decimal | null; cy: Prisma.Decimal | null }[]>`
+      SELECT l."ledgerAccountId" AS id, SUM(l.debit) AS d, SUM(l.credit) AS c,
+        SUM(l.debit) FILTER (WHERE e."entryDate" >= ${yearStart}::date) AS dy,
+        SUM(l.credit) FILTER (WHERE e."entryDate" >= ${yearStart}::date) AS cy
+      FROM journal_lines l JOIN journal_entries e ON e.id = l."entryId"
+      WHERE e."entryDate" <= ${date}::date
+      GROUP BY l."ledgerAccountId"`;
+    const by = new Map(rows.map((r) => [r.id, r]));
+    const byId = new Map(accounts.map((a) => [a.id, a]));
+    // Top-level parent of an account (Assets 1000, Liabilities 2000, …) and the group just under it.
+    const groupOf = (a: (typeof accounts)[number]) => {
+      let cur = a;
+      const path = [a];
+      while (cur.parentId) {
+        cur = byId.get(cur.parentId)!;
+        path.unshift(cur);
+      }
+      return path[1] ?? path[0]!;
+    };
+    let profitThisYear = D(0);
+    let profitEarlier = D(0);
+    type Line = { code: string; nameAr: string; nameEn: string; balance: Prisma.Decimal };
+    const sections: Record<'ASSET' | 'LIABILITY' | 'EQUITY', Map<string, { code: string; nameAr: string; nameEn: string; lines: Line[] }>> = { ASSET: new Map(), LIABILITY: new Map(), EQUITY: new Map() };
+    for (const a of accounts) {
+      if (a.children.length) continue;
+      const r = by.get(a.id);
+      if (!r) continue;
+      if (a.type === 'REVENUE' || a.type === 'EXPENSE') {
+        const all = r.c.minus(r.d);
+        const year = (r.cy ?? D(0)).minus(r.dy ?? D(0));
+        profitThisYear = profitThisYear.plus(year);
+        profitEarlier = profitEarlier.plus(all.minus(year));
+        continue;
+      }
+      const balance = a.type === 'ASSET' ? r.d.minus(r.c) : r.c.minus(r.d);
+      if (balance.isZero()) continue;
+      const g = groupOf(a);
+      const sec = sections[a.type];
+      const grp = sec.get(g.code) ?? { code: g.code, nameAr: g.nameAr, nameEn: g.nameEn, lines: [] };
+      grp.lines.push({ code: a.code, nameAr: a.nameAr, nameEn: a.nameEn, balance });
+      sec.set(g.code, grp);
+    }
+    const out = (k: keyof typeof sections) =>
+      [...sec(k).values()].map((g) => ({ ...g, total: g.lines.reduce((x, l) => x.plus(l.balance), D(0)).toFixed(2), lines: g.lines.map((l) => ({ ...l, balance: l.balance.toFixed(2) })) }));
+    const sec = (k: keyof typeof sections) => sections[k];
+    const total = (k: keyof typeof sections) => [...sec(k).values()].flatMap((g) => g.lines).reduce((x, l) => x.plus(l.balance), D(0));
+    const assets = total('ASSET');
+    const liabilities = total('LIABILITY');
+    const equity = total('EQUITY').plus(profitEarlier).plus(profitThisYear);
+    return {
+      at: isoDate(date),
+      yearStart: isoDate(yearStart),
+      assets: out('ASSET'),
+      liabilities: out('LIABILITY'),
+      equity: out('EQUITY'),
+      profitEarlierYears: profitEarlier.toFixed(2),
+      profitThisYear: profitThisYear.toFixed(2),
+      totalAssets: assets.toFixed(2),
+      totalLiabilities: liabilities.toFixed(2),
+      totalEquity: equity.toFixed(2),
+      totalLiabilitiesAndEquity: liabilities.plus(equity).toFixed(2),
+      balanced: assets.equals(liabilities.plus(equity)),
+    };
   }
 
   /** Simple income statement for a period: sales − returns − COGS = gross profit; − expenses + other income = net. */
@@ -340,6 +512,37 @@ export class LedgerController {
   trialBalance(@Query() query: unknown) {
     const q = parse(period, query);
     return this.ledger.trialBalance(q.from, q.to);
+  }
+
+  @Get('balance-sheet')
+  @RequirePermission('finance.ledger.view', 'reports.view_profit')
+  balanceSheet(@Query() query: unknown) {
+    return this.ledger.balanceSheet(parse(z.object({ at: z.coerce.date().optional() }), query).at);
+  }
+
+  @Get('periods')
+  @RequirePermission('finance.ledger.view')
+  periods() {
+    return this.ledger.periods();
+  }
+
+  @Get('periods/check')
+  @RequirePermission('finance.period.close')
+  checkClose(@Query() query: unknown) {
+    return this.ledger.checkClose(parse(z.object({ through: z.coerce.date() }), query).through);
+  }
+
+  @Post('periods/close')
+  @RequirePermission('finance.period.close')
+  close(@CurrentUser() user: AuthUser, @Body() body: unknown, @Req() req: AppRequest) {
+    const b = parse(z.object({ through: z.coerce.date(), note: z.string().trim().max(300).optional().nullable() }), body);
+    return this.ledger.close(user, auditCtx(req), b.through, b.note);
+  }
+
+  @Post('periods/reopen')
+  @RequirePermission('finance.period.reopen')
+  reopen(@CurrentUser() user: AuthUser, @Body() body: unknown, @Req() req: AppRequest) {
+    return this.ledger.reopen(user, auditCtx(req), parse(z.object({ reason: z.string().trim().min(5, 'اكتب سبب إعادة الفتح').max(300) }), body).reason);
   }
 
   @Get('income-statement')

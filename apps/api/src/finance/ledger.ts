@@ -92,6 +92,27 @@ export function cairoDate(at = new Date()) {
   return new Date(`${at.toLocaleDateString('en-CA', { timeZone: 'Africa/Cairo' })}T00:00:00Z`);
 }
 
+/** The latest active period close (entries dated on or before it are refused), or null. */
+export async function closedThrough(prisma: PrismaClient | Tx): Promise<Date | null> {
+  const r = await prisma.periodClose.findFirst({ where: { reopenedAt: null }, orderBy: { closedThrough: 'desc' }, select: { closedThrough: true } });
+  return r?.closedThrough ?? null;
+}
+
+export const isoDate = (d: Date) => d.toISOString().slice(0, 10);
+
+/** Refuses a date inside a closed period with a clear message (the database trigger is the backstop). */
+export async function assertPeriodOpen(prisma: PrismaClient | Tx, date: Date) {
+  const locked = await closedThrough(prisma);
+  if (locked && date.getTime() <= locked.getTime()) {
+    throw new AppError(
+      'PERIOD_CLOSED',
+      `الفترة لحد ${isoDate(locked)} مقفولة؛ التاريخ ${isoDate(date)} لازم يكون بعدها (أو يُعاد فتح الفترة)`,
+      HttpStatus.CONFLICT,
+      { closedThrough: isoDate(locked), date: isoDate(date) },
+    );
+  }
+}
+
 export interface JournalLineInput {
   account: string; // ledger account code
   debit?: Prisma.Decimal | string | number;
@@ -132,11 +153,13 @@ export async function postJournal(tx: Tx, input: JournalInput): Promise<string |
   const byCode = new Map(accounts.map((a) => [a.code, a.id]));
   for (const c of codes) if (!byCode.has(c)) throw new Error(`Ledger account ${c} is missing (seed not run?)`);
 
+  const entryDate = input.date ?? cairoDate();
+  await assertPeriodOpen(tx, entryDate);
   const number = await nextSequence(tx, 'JOURNAL', { prefix: 'JE-', padding: 7 });
   const entry = await tx.journalEntry.create({
     data: {
       number: number.formatted,
-      entryDate: input.date ?? cairoDate(),
+      entryDate,
       branchId: input.branchId ?? null,
       refType: input.refType,
       refId: input.refId,

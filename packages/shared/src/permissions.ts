@@ -36,6 +36,8 @@ export const PERMISSIONS = {
   'finance.expenses.create': { module: 'finance', ar: 'تسجيل المصروفات', en: 'Record expenses' },
   'finance.expenses.approve': { module: 'finance', ar: 'اعتماد المصروفات', en: 'Approve expenses' },
   'finance.ledger.view': { module: 'finance', ar: 'عرض القيود والدفاتر', en: 'View ledger' },
+  'finance.period.close': { module: 'finance', ar: 'إقفال الفترات المحاسبية', en: 'Close accounting periods' },
+  'finance.period.reopen': { module: 'finance', ar: 'إعادة فتح فترة مقفولة', en: 'Reopen a closed period' },
   // HR
   'hr.employees.manage': { module: 'hr', ar: 'إدارة الموظفين', en: 'Manage employees' },
   'hr.payroll.manage': { module: 'hr', ar: 'إدارة المرتبات', en: 'Manage payroll' },
@@ -84,7 +86,8 @@ export const DEFAULT_ROLES: Record<
     ar: 'محاسب',
     en: 'Accountant',
     permissions: [
-      ...byPrefix('finance.', 'reports.'),
+      // Accountants close months; reopening a closed month stays with the owner.
+      ...byPrefix('finance.', 'reports.').filter((k) => k !== 'finance.period.reopen'),
       'sales.invoice.view',
       'products.view',
       'products.view_cost',

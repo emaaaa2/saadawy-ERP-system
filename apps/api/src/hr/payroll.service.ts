@@ -196,7 +196,7 @@ export class PayrollService {
         salesNet: salesNet.toString(),
         adjustments: mine.map((a) => ({ id: a.id, type: a.type, amount: a.amount.toString(), reason: a.reason })),
       });
-      return { employee: e, result, adjustmentIds: mine.map((a) => a.id), attendanceDays: { present: days.filter((d) => d.status === 'PRESENT').length, absent: days.filter((d) => d.status === 'ABSENT').length, leave: days.filter((d) => d.status === 'LEAVE').length, holiday: days.filter((d) => d.status === 'HOLIDAY').length } };
+      return { employee: e, result, adjustmentIds: mine.map((a) => a.id), attendanceDays: { present: days.filter((d) => d.status === 'PRESENT').length, absent: days.filter((d) => d.status === 'ABSENT').length, leave: days.filter((d) => d.status === 'LEAVE').length, holiday: days.filter((d) => d.status === 'HOLIDAY').length, annualLeave: days.filter((d) => d.status === 'ANNUAL_LEAVE').length } };
     });
   }
 

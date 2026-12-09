@@ -11,7 +11,7 @@ import { conflict, notFound } from '../common/validation';
 import { ledgerCodeOf, moveMoney } from '../finance/cash';
 import { ACCOUNTS, postJournal } from '../finance/ledger';
 import { PrismaService } from '../prisma/prisma.service';
-import { paymentSchema, supplierSchema, updateSupplierSchema } from './purchasing.schemas';
+import { paymentSchema, refundSchema, supplierSchema, updateSupplierSchema } from './purchasing.schemas';
 
 const D = (v: string | number | Prisma.Decimal) => new Prisma.Decimal(v.toString());
 
@@ -70,7 +70,10 @@ export class SuppliersService {
     const [purchases] = await this.prisma.$queryRaw<{ total: Prisma.Decimal | null; returned: Prisma.Decimal | null; paid: Prisma.Decimal | null; count: bigint }[]>`
       SELECT SUM("receivedTotal") AS total, SUM("returnedTotal") AS returned, SUM("paidTotal") AS paid, COUNT(*)::bigint AS count
       FROM purchase_invoices WHERE "supplierId" = ${id}::uuid AND status <> 'CANCELLED'`;
-    const payments = await this.prisma.supplierPayment.aggregate({ where: { supplierId: id }, _sum: { amount: true } });
+    const [payments, refunds] = await Promise.all([
+      this.prisma.supplierPayment.aggregate({ where: { supplierId: id, kind: 'PAYMENT' }, _sum: { amount: true } }),
+      this.prisma.supplierPayment.aggregate({ where: { supplierId: id, kind: 'REFUND' }, _sum: { amount: true } }),
+    ]);
     return {
       ...s,
       balance: (bal.get(id) ?? D(0)).toFixed(2),
@@ -78,6 +81,7 @@ export class SuppliersService {
         purchases: (purchases?.total ?? D(0)).toFixed(2),
         returns: (purchases?.returned ?? D(0)).toFixed(2),
         payments: (payments._sum.amount ?? D(0)).toFixed(2),
+        refunds: (refunds._sum.amount ?? D(0)).toFixed(2),
         invoices: Number(purchases?.count ?? 0),
       },
     };
@@ -181,6 +185,7 @@ export class SuppliersService {
    */
   async pay(user: AuthUser, ctx: AuditContext, supplierId: string, input: z.infer<typeof paymentSchema>) {
     return this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'supplier-balance:' + supplierId}))`;
       const supplier = await tx.supplier.findUnique({ where: { id: supplierId } });
       if (!supplier) throw notFound('المورد');
       const amount = D(toMoney(input.amount).toFixed(2));
@@ -246,6 +251,55 @@ export class SuppliersService {
         after: { number, supplier: supplier.name, amount: amount.toFixed(2), purchaseId: input.purchaseId ?? null, account: account.name },
       });
       return { id: p.id, number, amount: amount.toFixed(2) };
+    });
+  }
+
+  /**
+   * Cash refund from a supplier who owes us (negative balance, e.g. after a purchase return):
+   * Dr cash / Cr Suppliers, the cash box goes up. Never more than what the supplier owes.
+   */
+  async refund(user: AuthUser, ctx: AuditContext, supplierId: string, input: z.infer<typeof refundSchema>) {
+    return this.prisma.$transaction(async (tx) => {
+      // Two refunds for the same supplier wait for each other, so both cannot pass the "owes us" check.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'supplier-balance:' + supplierId}))`;
+      const supplier = await tx.supplier.findUnique({ where: { id: supplierId } });
+      if (!supplier) throw notFound('المورد');
+      const amount = D(toMoney(input.amount).toFixed(2));
+      const account = await tx.financialAccount.findUnique({ where: { id: input.accountId }, include: { branch: true } });
+      if (!account || account.status !== 'ACTIVE') throw notFound('الخزنة');
+      if (account.branchId) assertBranchAccess(user, account.branchId);
+      const [row] = await tx.$queryRaw<{ balance: Prisma.Decimal | null }[]>`
+        SELECT SUM(l.credit - l.debit) AS balance FROM journal_lines l JOIN ledger_accounts a ON a.id = l."ledgerAccountId"
+        WHERE a.code = ${ACCOUNTS.SUPPLIERS} AND l."supplierId" = ${supplierId}::uuid`;
+      const owesUs = (row?.balance ?? D(0)).negated();
+      if (owesUs.lessThanOrEqualTo(0)) throw conflict('NOTHING_TO_REFUND', 'المورد مش عليه فلوس لينا');
+      if (amount.greaterThan(owesUs)) throw new AppError('OVER_REFUND', `المورد عليه ${owesUs.toFixed(2)} بس`, HttpStatus.CONFLICT, { owesUs: owesUs.toFixed(2) });
+
+      const branchCode = account.branch?.code ?? (await tx.branch.findFirstOrThrow({ orderBy: { createdAt: 'asc' } })).code;
+      const number = (await branchDocument(tx, 'SRF', branchCode)).formatted;
+      const id = crypto.randomUUID();
+      const journalEntryId = await postJournal(tx, {
+        branchId: account.branchId,
+        refType: 'SUPPLIER_REFUND',
+        refId: id,
+        memo: `${number} — استرداد من المورد ${supplier.name}`,
+        createdById: user.id,
+        lines: [
+          { account: await ledgerCodeOf(tx, account.id), debit: amount },
+          { account: ACCOUNTS.SUPPLIERS, credit: amount, supplierId },
+        ],
+      });
+      await moveMoney(tx, { accountId: account.id, amount, type: 'SUPPLIER_REFUND', refType: 'SUPPLIER_REFUND', refId: id, journalEntryId, description: `${number} — ${supplier.name}`, userId: user.id });
+      await tx.supplierPayment.create({
+        data: { id, number, kind: 'REFUND', supplierId, accountId: account.id, amount, reference: input.reference, notes: input.notes, journalEntryId, createdById: user.id },
+      });
+      await this.audit.record(tx, { ...ctx, branchId: account.branchId }, {
+        action: 'supplier.refund',
+        entityType: 'SupplierPayment',
+        entityId: id,
+        after: { number, supplier: supplier.name, amount: amount.toFixed(2), account: account.name },
+      });
+      return { id, number, amount: amount.toFixed(2) };
     });
   }
 

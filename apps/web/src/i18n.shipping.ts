@@ -151,6 +151,8 @@ export const arShipping = {
     reference: 'رقم العملية',
     saved: 'تم الحفظ',
     invoiceCreated: 'تم إنشاء الفاتورة {{number}}',
+    returnedAfter: 'مرتجع بعد التسليم',
+    returnAfterDelivery: 'العميل رجّع حاجة بعد الاستلام؟ اعمل مرتجع على الفاتورة',
     STATUS: {
       NEW: 'جديد',
       CONFIRMED: 'مؤكد (محجوز)',
@@ -331,6 +333,8 @@ export const enShipping: typeof arShipping = {
     reference: 'Reference',
     saved: 'Saved',
     invoiceCreated: 'Invoice {{number}} created',
+    returnedAfter: 'Returned after delivery',
+    returnAfterDelivery: 'Customer returned something after delivery? Return it on the invoice',
     STATUS: {
       NEW: 'New',
       CONFIRMED: 'Confirmed (reserved)',

@@ -26,7 +26,7 @@ interface Draft {
   overtimeMinutes: string;
   note: string;
 }
-const STATUSES: AttendanceStatus[] = ['PRESENT', 'ABSENT', 'LEAVE', 'HOLIDAY'];
+const STATUSES: AttendanceStatus[] = ['PRESENT', 'ABSENT', 'LEAVE', 'ANNUAL_LEAVE', 'HOLIDAY'];
 const fromRecord = (r: AttendanceRecord | null): Draft =>
   r
     ? { status: r.status, checkIn: r.checkIn ?? '', checkOut: r.checkOut ?? '', lateMinutes: r.lateMinutes ? String(r.lateMinutes) : '', overtimeMinutes: r.overtimeMinutes ? String(r.overtimeMinutes) : '', note: r.note ?? '' }
@@ -52,7 +52,10 @@ export function AttendancePage() {
   const draftOf = (r: DayRow) => drafts[r.employee.id] ?? fromRecord(r.record);
   const changed = useMemo(() => rows.filter((r) => drafts[r.employee.id] && !same(drafts[r.employee.id]!, fromRecord(r.record)) && drafts[r.employee.id]!.status), [rows, drafts]);
   const edit = (id: string, base: Draft, patch: Partial<Draft>) => setDrafts((d) => ({ ...d, [id]: { ...(d[id] ?? base), ...patch } }));
-  const refresh = () => void qc.invalidateQueries({ queryKey: ['attendance'] });
+  const refresh = () => {
+    void qc.invalidateQueries({ queryKey: ['attendance'] });
+    void qc.invalidateQueries({ queryKey: ['employee-leave'] });
+  };
 
   const saveAll = useMutation({
     mutationFn: async () => {

@@ -1,5 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { ACCOUNTS } from '../finance/ledger';
+import { leaveBalance } from '../hr/employees.service';
+import { SETTINGS } from '../settings/settings.service';
 import type { Column, ReportContext, ReportDef, Row } from './report.types';
 
 const D = (v: Prisma.Decimal.Value) => new Prisma.Decimal(v);
@@ -655,15 +657,80 @@ export const REPORTS: ReportDef[] = [
     en: 'Attendance summary',
     permissions: ['hr.employees.manage'],
     filters: ['range', 'branch'],
-    columns: [col('name', 'الموظف', 'Employee', 'text'), count('present', 'حضور', 'Present'), count('absent', 'غياب', 'Absent'), count('leave', 'إجازة', 'Leave'), count('late', 'دقائق التأخير', 'Late minutes'), count('overtime', 'دقائق الإضافي', 'Overtime minutes')],
+    columns: [col('name', 'الموظف', 'Employee', 'text'), count('present', 'حضور', 'Present'), count('absent', 'غياب', 'Absent'), count('leave', 'إجازة', 'Leave'), count('annual', 'إجازة سنوية', 'Annual leave'), count('late', 'دقائق التأخير', 'Late minutes'), count('overtime', 'دقائق الإضافي', 'Overtime minutes')],
     run: async (c) => {
-      const rows = await c.tx.$queryRaw<{ id: string; name: string; p: bigint; a: bigint; l: bigint; late: bigint; ot: bigint }[]>`
+      const rows = await c.tx.$queryRaw<{ id: string; name: string; p: bigint; a: bigint; l: bigint; an: bigint; late: bigint; ot: bigint }[]>`
         SELECT e.id, e.name, COUNT(*) FILTER (WHERE t.status = 'PRESENT')::bigint AS p, COUNT(*) FILTER (WHERE t.status = 'ABSENT')::bigint AS a,
-          COUNT(*) FILTER (WHERE t.status = 'LEAVE')::bigint AS l, SUM(t."lateMinutes")::bigint AS late, SUM(t."overtimeMinutes")::bigint AS ot
+          COUNT(*) FILTER (WHERE t.status = 'LEAVE')::bigint AS l, COUNT(*) FILTER (WHERE t.status = 'ANNUAL_LEAVE')::bigint AS an, SUM(t."lateMinutes")::bigint AS late, SUM(t."overtimeMinutes")::bigint AS ot
         FROM attendance t JOIN employees e ON e.id = t."employeeId"
         WHERE t."workDate" BETWEEN ${c.f.from}::date AND ${c.f.to}::date ${c.branch(Prisma.sql`e."branchId"`)} GROUP BY 1, 2 ORDER BY 2`;
-      return rows.map((r) => ({ _link: `/employees/${r.id}`, name: r.name, present: i(r.p), absent: i(r.a), leave: i(r.l), late: i(r.late), overtime: i(r.ot) }));
+      return rows.map((r) => ({ _link: `/employees/${r.id}`, name: r.name, present: i(r.p), absent: i(r.a), leave: i(r.l), annual: i(r.an), late: i(r.late), overtime: i(r.ot) }));
     },
   },
+  {
+    key: 'hr.leaveBalances',
+    group: 'hr',
+    ar: 'أرصدة الإجازات السنوية',
+    en: 'Annual leave balances',
+    permissions: ['hr.employees.manage'],
+    filters: ['range', 'branch'],
+    columns: [col('code', 'الكود', 'Code', 'int'), col('name', 'الموظف', 'Employee', 'text'), col('year', 'السنة', 'Year', 'int'), count('entitlement', 'المستحق', 'Entitled'), count('taken', 'المأخوذ', 'Taken'), count('remaining', 'المتبقي', 'Remaining')],
+    run: async (c) => {
+      // The year of the "to" date; current employees plus anyone who took leave that year.
+      const year = Number(c.f.to.slice(0, 4));
+      const row = await c.tx.setting.findUnique({ where: { key: 'payroll.rules' } });
+      const parsed = SETTINGS['payroll.rules'].schema.safeParse(row?.value);
+      const days = parsed.success ? parsed.data.annualLeaveDays : SETTINGS['payroll.rules'].default.annualLeaveDays;
+      const employees = await c.tx.$queryRaw<{ id: string; code: number; name: string; hireDate: Date; annualLeaveDays: number | null }[]>`
+        SELECT e.id, e.code, e.name, e."hireDate", e."annualLeaveDays" FROM employees e
+        WHERE (e.status <> 'TERMINATED' OR EXISTS (SELECT 1 FROM attendance t WHERE t."employeeId" = e.id AND t.status = 'ANNUAL_LEAVE' AND EXTRACT(YEAR FROM t."workDate") = ${year}))
+          AND EXTRACT(YEAR FROM e."hireDate") <= ${year} ${c.branch(Prisma.sql`e."branchId"`)} ORDER BY e.code`;
+      const out: Row[] = [];
+      for (const e of employees) {
+        const b = await leaveBalance(c.tx, e, year, days);
+        out.push({ _link: `/employees/${e.id}`, code: e.code, name: e.name, year, ...b });
+      }
+      return out;
+    },
+  },
+  {
+    key: 'hr.advances',
+    group: 'hr',
+    ar: 'سلف الموظفين',
+    en: 'Employee advances',
+    permissions: ['hr.payroll.manage'],
+    filters: ['range'],
+    columns: [col('name', 'الموظف', 'Employee', 'text'), money('opening', 'رصيد أول المدة', 'Opening'), money('given', 'سلف اتصرفت', 'Advanced'), money('recovered', 'اتخصمت من المرتب', 'Recovered'), money('closing', 'الباقي على الموظف', 'Outstanding')],
+    run: async (c) => {
+      const rows = await ledgerBy(c, ACCOUNTS.EMPLOYEE_ADVANCES, 'employeeId');
+      const names = new Map((await c.tx.employee.findMany({ where: { id: { in: rows.map((r) => r.id) } }, select: { id: true, name: true } })).map((e) => [e.id, e.name]));
+      return rows
+        .map((r) => {
+          const opening = D(r.before ?? 0);
+          const closing = opening.plus(r.dr ?? 0).minus(r.cr ?? 0);
+          return { _link: `/employees/${r.id}`, name: names.get(r.id) ?? '—', opening: m(opening), given: m(r.dr), recovered: m(r.cr), closing: m(closing) } as Row;
+        })
+        .filter((r) => Number(r.opening) || Number(r.given) || Number(r.recovered) || Number(r.closing))
+        .sort((a, b) => Number(b.closing) - Number(a.closing));
+    },
+  },
+  {
+    key: 'hr.employeeExpenses',
+    group: 'hr',
+    ar: 'مصروفات على الموظفين',
+    en: 'Expenses by employee',
+    permissions: ['finance.expenses.approve'],
+    filters: ['range', 'branch'],
+    columns: [col('name', 'الموظف', 'Employee', 'text'), count('count', 'عدد المصروفات', 'Expenses'), money('total', 'الإجمالي', 'Total'), col('categories', 'التصنيفات', 'Categories', 'text')],
+    run: async (c) => {
+      const rows = await c.tx.$queryRaw<{ id: string; name: string; n: bigint; total: Prisma.Decimal; cats: string }[]>`
+        SELECT e.id, e.name, COUNT(*)::bigint AS n, SUM(x.amount) AS total, STRING_AGG(DISTINCT c."nameAr", '، ') AS cats
+        FROM expenses x JOIN employees e ON e.id = x."employeeId" JOIN expense_categories c ON c.id = x."categoryId"
+        WHERE x.approval = 'APPROVED' AND x."expenseDate" BETWEEN ${c.f.from}::date AND ${c.f.to}::date ${c.branch(Prisma.sql`x."branchId"`)}
+        GROUP BY 1, 2 ORDER BY 4 DESC`;
+      return rows.map((r) => ({ _link: `/employees/${r.id}`, name: r.name, count: i(r.n), total: m(r.total), categories: r.cats }));
+    },
+  },
+
 ];
 

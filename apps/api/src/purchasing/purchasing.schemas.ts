@@ -45,6 +45,13 @@ export const paymentSchema = z.object({
   notes: optionalText(300),
 });
 
+export const refundSchema = z.object({
+  accountId: z.string().uuid(),
+  amount: money.refine((v) => Number(v) > 0, 'المبلغ يجب أن يكون أكبر من صفر'),
+  reference: optionalText(100),
+  notes: optionalText(300),
+});
+
 const itemSchema = z.object({
   variantId: z.string().uuid(),
   quantity: z.number().int().positive('الكمية يجب أن تكون أكبر من صفر').max(1_000_000),

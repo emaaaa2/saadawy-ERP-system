@@ -140,6 +140,7 @@ function EmployeeDialog({ employee, onClose, onSaved }: { employee?: Employee; o
     baseSalary: employee?.baseSalary ?? (showPay ? '' : '0'),
     dailyHours: employee?.dailyHours ?? '',
     monthlyLeaveDays: employee?.monthlyLeaveDays?.toString() ?? '',
+    annualLeaveDays: employee?.annualLeaveDays?.toString() ?? '',
     commissionPercent: employee?.commissionPercent ?? '',
     status: employee?.status ?? 'ACTIVE',
     notes: employee?.notes ?? '',
@@ -148,7 +149,7 @@ function EmployeeDialog({ employee, onClose, onSaved }: { employee?: Employee; o
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
   const save = useMutation({
     mutationFn: () => {
-      const body = { ...f, monthlyLeaveDays: f.monthlyLeaveDays === '' ? null : Number(f.monthlyLeaveDays), baseSalary: f.baseSalary || '0' };
+      const body = { ...f, monthlyLeaveDays: f.monthlyLeaveDays === '' ? null : Number(f.monthlyLeaveDays), annualLeaveDays: f.annualLeaveDays === '' ? null : Number(f.annualLeaveDays), baseSalary: f.baseSalary || '0' };
       return employee ? api.patch<Employee>(`/employees/${employee.id}`, body) : api.post<Employee>('/employees', body);
     },
     onSuccess: (e) => {
@@ -217,6 +218,9 @@ function EmployeeDialog({ employee, onClose, onSaved }: { employee?: Employee; o
               <Field label={t('employees.monthlyLeaveDays')} error={errors.monthlyLeaveDays} hint={t('employees.leaveHint', { n: rules.data?.monthlyLeaveDays ?? 4 })}>
                 <Input dir="ltr" inputMode="numeric" value={f.monthlyLeaveDays} onChange={set('monthlyLeaveDays')} />
               </Field>
+              <Field label={t('employees.annualLeaveDays')} error={errors.annualLeaveDays} hint={t('employees.annualLeaveHint', { n: rules.data?.annualLeaveDays ?? 21 })}>
+                <Input dir="ltr" inputMode="numeric" value={f.annualLeaveDays} onChange={set('annualLeaveDays')} />
+              </Field>
             </>
           )}
           <div className="sm:col-span-2">
@@ -251,9 +255,10 @@ export function EmployeeDetailPage() {
   const [editing, setEditing] = useState(false);
   const [month, setMonth] = useState(thisMonth());
   const emp = useQuery({ queryKey: ['employee', id], queryFn: ({ signal }) => api.get<Employee>(`/employees/${id}`, signal) });
+  const leave = useQuery({ queryKey: ['employee-leave', id], queryFn: ({ signal }) => api.get<{ year: number; entitlement: number; taken: number; remaining: number }>(`/employees/${id}/leave`, signal) });
   const att = useQuery({
     queryKey: ['attendance', 'employee', id, month],
-    queryFn: ({ signal }) => api.get<{ records: AttendanceRecord[]; summary: { present: number; absent: number; leave: number; holiday: number; lateMinutes: number; overtimeMinutes: number } }>(`/attendance?employeeId=${id}&month=${month}`, signal),
+    queryFn: ({ signal }) => api.get<{ records: AttendanceRecord[]; summary: { present: number; absent: number; leave: number; holiday: number; annualLeave: number; lateMinutes: number; overtimeMinutes: number } }>(`/attendance?employeeId=${id}&month=${month}`, signal),
   });
   const e = emp.data;
   if (!e) return <ListState query={emp} empty={false} />;
@@ -345,6 +350,7 @@ export function EmployeeDetailPage() {
             {e.baseSalary !== null && row(t('employees.baseSalary'), <span className="tabular">{formatMoney(e.baseSalary, locale)}</span>)}
             {e.baseSalary !== null && row(t('employees.dailyHours'), e.dailyHours ?? '—')}
             {e.baseSalary !== null && row(t('employees.monthlyLeaveDays'), e.monthlyLeaveDays ?? '—')}
+            {leave.data && row(t('employees.annualLeave', { year: leave.data.year }), <span className="tabular">{t('employees.annualLeaveValue', { remaining: leave.data.remaining, entitlement: leave.data.entitlement, taken: leave.data.taken })}</span>)}
             {e.baseSalary !== null && row(t('employees.commissionPercent'), e.commissionPercent ? `${e.commissionPercent}%` : '—')}
             {row(t('employees.linkedUser'), e.user ? e.user.username : <span className="text-stone-400">{t('employees.noUser')}</span>)}
             {e.address && row(t('employees.address'), e.address)}

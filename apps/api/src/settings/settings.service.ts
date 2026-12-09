@@ -103,6 +103,8 @@ export const SETTINGS = {
       daysPerMonth: z.number().int().min(20).max(31),
       dailyHours: z.number().min(1).max(24),
       monthlyLeaveDays: z.number().int().min(0).max(31),
+      /** Paid annual leave per year (employees can override). Defaulted so settings saved before it still parse. */
+      annualLeaveDays: z.number().int().min(0).max(60).default(21),
       /** Used to work out late minutes when only the check-in time is recorded. */
       workStart: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
       absence: z.object({ enabled: z.boolean(), days: z.number().min(0).max(5) }),
@@ -115,6 +117,7 @@ export const SETTINGS = {
       daysPerMonth: 30,
       dailyHours: 12,
       monthlyLeaveDays: 4,
+      annualLeaveDays: 21,
       workStart: '10:00',
       absence: { enabled: false, days: 1 },
       late: { enabled: false, graceMinutes: 0, multiplier: 1 },

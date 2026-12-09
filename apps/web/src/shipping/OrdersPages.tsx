@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import JsBarcode from 'jsbarcode';
-import { Ban, CheckCircle2, Package, Pencil, Plus, Printer, RotateCcw, Trash2, Truck, Wallet, XCircle } from 'lucide-react';
+import { Ban, CheckCircle2, Package, Pencil, Plus, Printer, RotateCcw, Trash2, Truck, Wallet, XCircle, Undo2 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useNavigate, useParams } from 'react-router';
@@ -649,6 +649,13 @@ export function OrderDetailPage() {
                       </Link>
                     }
                   />
+                )}
+                {o.invoice && Number(o.invoice.returnedTotal) > 0 && <Row label={t('orders.returnedAfter')} value={<span className="text-red-700">{money(o.invoice.returnedTotal)}</span>} />}
+                {o.invoice?.returnable && (
+                  <Link className="mt-2 inline-flex items-center gap-1 text-sm font-medium text-gold hover:underline" to={`/invoices/${o.invoice.id}?return=1`}>
+                    <Undo2 className="size-4" />
+                    {t('orders.returnAfterDelivery')}
+                  </Link>
                 )}
                 {o.settlementLines.map((l) => (
                   <Row key={l.id} label={t('orders.settlement')} value={`${l.settlement.number} · ${formatDate(l.settlement.settlementDate, locale)}`} />

@@ -33,6 +33,7 @@ interface Expense {
   createdByName: string | null;
   category: { nameAr: string; nameEn: string | null };
   account: { name: string };
+  employee: { id: string; code: number | string; name: string } | null;
 }
 interface ExpensePage {
   total: number;
@@ -157,6 +158,7 @@ export function ExpensesPage() {
                   <div className="truncate" title={e.description}>
                     {e.description}
                   </div>
+                  {e.employee && <div className="text-xs text-stone-500">{t('expenses.employee')}: {e.employee.name}</div>}
                   {e.rejectReason && <div className="text-xs text-red-700">{e.rejectReason}</div>}
                 </Td>
                 <Td>{e.account.name}</Td>
@@ -249,11 +251,12 @@ function ExpenseDialog({ categories, canApprove, onClose, onSaved }: { categorie
   const { t, i18n } = useTranslation();
   const locale = i18n.language as Locale;
   const accounts = useQuery({ queryKey: ['financial-accounts'], queryFn: ({ signal }) => api.get<CashAccount[]>('/financial-accounts', signal) });
-  const [f, setF] = useState({ categoryId: categories[0]?.id ?? '', accountId: '', amount: '', expenseDate: today(), description: '', approveNow: false });
+  const employees = useQuery({ queryKey: ['expense-employees'], queryFn: ({ signal }) => api.get<{ id: string; code: number | string; name: string }[]>('/expenses/employee-options', signal) });
+  const [f, setF] = useState({ categoryId: categories[0]?.id ?? '', accountId: '', amount: '', expenseDate: today(), description: '', employeeId: '', approveNow: false });
   const accountId = f.accountId || accounts.data?.[0]?.id || '';
   const [errors, setErrors] = useState<Record<string, string>>({});
   const save = useMutation({
-    mutationFn: () => api.post<{ number: string }>('/expenses', { ...f, accountId }),
+    mutationFn: () => api.post<{ number: string }>('/expenses', { ...f, accountId, employeeId: f.employeeId || null }),
     onSuccess: (r) => {
       toast.success(t('treasury.saved', { number: r.number }));
       onSaved();
@@ -305,6 +308,18 @@ function ExpenseDialog({ categories, canApprove, onClose, onSaved }: { categorie
           <Field label={t('expenses.description')} error={errors.description}>
             <Input value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} required />
           </Field>
+          {(employees.data?.length ?? 0) > 0 && (
+            <Field label={t('expenses.employee')} hint={t('expenses.employeeHint')} error={errors.employeeId}>
+              <Select value={f.employeeId} onChange={(e) => setF({ ...f, employeeId: e.target.value })}>
+                <option value="">{t('expenses.employeeNone')}</option>
+                {employees.data!.map((x) => (
+                  <option key={x.id} value={x.id}>
+                    {x.code} — {x.name}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+          )}
           {canApprove && (
             <label className="flex items-center gap-2 text-sm">
               <Checkbox checked={f.approveNow} onChange={(e) => setF({ ...f, approveNow: e.target.checked })} />

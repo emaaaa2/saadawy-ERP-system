@@ -141,10 +141,12 @@ export function InvoiceDetailPage() {
   const locale = i18n.language as Locale;
   const qc = useQueryClient();
   const settings = useReceiptSettings();
-  const [dialog, setDialog] = useState<'return' | 'cancel' | null>(null);
+  const [search] = useSearchParams();
+  // Coming from a delivered shipping order ("return after delivery"): open the return form at once when possible.
+  const [dialog, setDialog] = useState<'return' | 'cancel' | null>(search.get('return') === '1' && boundDevice() ? 'return' : null);
   const q = useQuery({ queryKey: ['invoice', id], queryFn: ({ signal }) => api.get<Invoice>(`/invoices/${id}`, signal) });
   const refresh = () => {
-    for (const k of ['invoice', 'invoices', 'pos-current', 'products', 'product']) void qc.invalidateQueries({ queryKey: [k] });
+    for (const k of ['invoice', 'invoices', 'pos-current', 'products', 'product', 'order', 'orders']) void qc.invalidateQueries({ queryKey: [k] });
   };
   const reprint = async () => {
     await api.post(`/invoices/${id}/printed`).catch(() => undefined);
@@ -174,6 +176,7 @@ export function InvoiceDetailPage() {
                 {t('invoices.return')}
               </Button>
             )}
+            {canReturn && !boundDevice() && <span className="self-center text-xs text-stone-500">{t('invoices.returnNeedsDevice')}</span>}
             {inv.status === 'POSTED' && (
               <Button variant="ghost" className="text-red-700" onClick={() => setDialog('cancel')} disabled={!boundDevice()}>
                 <Ban />
@@ -290,7 +293,7 @@ export function InvoiceDetailPage() {
         )}
       </div>
       {settings.data && <ReceiptPrintArea invoice={inv} settings={settings.data} reprint={inv.printCount > 0} />}
-      {dialog === 'return' && <ReturnDialog invoice={inv} onClose={() => setDialog(null)} onDone={refresh} />}
+      {dialog === 'return' && canReturn && <ReturnDialog invoice={inv} onClose={() => setDialog(null)} onDone={refresh} />}
       {dialog === 'cancel' && <CancelDialog invoice={inv} onClose={() => setDialog(null)} onDone={refresh} />}
     </div>
   );

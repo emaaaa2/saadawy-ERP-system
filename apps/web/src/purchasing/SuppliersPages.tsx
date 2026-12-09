@@ -206,6 +206,7 @@ export function SupplierDetailPage() {
   const [tab, setTab] = useState<'statement' | 'invoices' | 'payments'>('statement');
   const [editing, setEditing] = useState(false);
   const [paying, setPaying] = useState(false);
+  const [refunding, setRefunding] = useState(false);
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
 
@@ -224,7 +225,7 @@ export function SupplierDetailPage() {
   const payments = useQuery({
     queryKey: ['supplier-payments', id],
     queryFn: ({ signal }) =>
-      api.get<{ id: string; number: string; paidAt: string; amount: string; reference: string | null; account: { name: string }; purchase: { number: string } | null }[]>(
+      api.get<{ id: string; number: string; kind: 'PAYMENT' | 'REFUND'; paidAt: string; amount: string; reference: string | null; account: { name: string }; purchase: { number: string } | null }[]>(
         `/suppliers/${id}/payments`,
         signal,
       ),
@@ -261,6 +262,12 @@ export function SupplierDetailPage() {
                   <Banknote />
                   {t('suppliers.pay')}
                 </Button>
+                {Number(s.balance) < 0 && (
+                  <Button variant="outline" onClick={() => setRefunding(true)}>
+                    <Banknote />
+                    {t('suppliers.refund')}
+                  </Button>
+                )}
               </>
             )}
           </div>
@@ -372,7 +379,10 @@ export function SupplierDetailPage() {
                 <Tr key={p.id}>
                   <Td dir="ltr" className="text-start tabular">{p.number}</Td>
                   <Td>{formatDate(p.paidAt, locale)}</Td>
-                  <Td className="font-semibold tabular">{formatMoney(p.amount, locale)}</Td>
+                  <Td className={cn('font-semibold tabular', p.kind === 'REFUND' && 'text-sage')}>
+                    {formatMoney(p.amount, locale)}
+                    {p.kind === 'REFUND' && <span className="ms-1 text-xs font-normal">({t('suppliers.refundShort')})</span>}
+                  </Td>
                   <Td>{p.account.name}</Td>
                   <Td dir="ltr" className="text-start text-xs">{p.purchase?.number ?? '—'}</Td>
                   <Td>{p.reference ?? '—'}</Td>
@@ -390,6 +400,16 @@ export function SupplierDetailPage() {
           path={`/suppliers/${s.id}/payments`}
           suggested={Number(s.balance) > 0 ? s.balance : undefined}
           onClose={() => setPaying(false)}
+        />
+      )}
+      {refunding && (
+        <PaymentDialog
+          title={t('suppliers.refundTitle', { name: s.name })}
+          hint={t('suppliers.refundHint', { amount: formatMoney(Math.abs(Number(s.balance)), locale) })}
+          path={`/suppliers/${s.id}/refunds`}
+          suggested={String(Math.abs(Number(s.balance)).toFixed(2))}
+          successKey="suppliers.refund_ok"
+          onClose={() => setRefunding(false)}
         />
       )}
     </div>

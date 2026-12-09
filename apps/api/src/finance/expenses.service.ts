@@ -16,7 +16,7 @@ import { conflict, notFound, parse, uuid } from '../common/validation';
 import { env } from '../config/env';
 import { PrismaService } from '../prisma/prisma.service';
 import { ledgerCodeOf, moveMoney } from './cash';
-import { ACCOUNTS, postJournal } from './ledger';
+import { ACCOUNTS, assertPeriodOpen, postJournal } from './ledger';
 
 type Db = PrismaClient | Prisma.TransactionClient;
 
@@ -148,6 +148,12 @@ export class ExpensesService {
       if (!account || account.status !== 'ACTIVE') throw notFound('الخزنة');
       const branch = account.branch ?? (await tx.branch.findFirstOrThrow({ where: user.isSuperAdmin ? {} : { id: { in: user.branches.map((b) => b.id) } }, orderBy: { createdAt: 'asc' } }));
       assertBranchAccess(user, branch.id);
+      // An expense dated in a closed month could never be approved: refuse it now, not at approval.
+      await assertPeriodOpen(tx, input.expenseDate);
+      if (input.employeeId) {
+        const emp = await tx.employee.findUnique({ where: { id: input.employeeId }, select: { id: true } });
+        if (!emp) throw new AppError('VALIDATION_FAILED', 'الموظف غير موجود', HttpStatus.UNPROCESSABLE_ENTITY, { fields: { employeeId: 'الموظف غير موجود' } });
+      }
       const number = (await branchDocument(tx, 'EXP', branch.code)).formatted;
       const e = await tx.expense.create({
         data: {
@@ -192,7 +198,8 @@ export class ExpensesService {
     if (!e) throw notFound('المصروف');
     assertBranchAccess(user, e.branchId);
     const users = new Map((await this.prisma.user.findMany({ where: { id: { in: [e.createdById, e.approvedById].filter((x): x is string => !!x) } }, select: { id: true, displayName: true } })).map((u) => [u.id, u.displayName]));
-    return { ...e, amount: e.amount.toFixed(2), createdByName: users.get(e.createdById) ?? null, approvedByName: e.approvedById ? users.get(e.approvedById) ?? null : null };
+    const employee = e.employeeId ? await this.prisma.employee.findUnique({ where: { id: e.employeeId }, select: { id: true, code: true, name: true } }) : null;
+    return { ...e, amount: e.amount.toFixed(2), employee, createdByName: users.get(e.createdById) ?? null, approvedByName: e.approvedById ? users.get(e.approvedById) ?? null : null };
   }
 
   async list(user: AuthUser, f: z.infer<typeof listExpensesSchema>) {
@@ -212,14 +219,25 @@ export class ExpensesService {
       this.prisma.expense.groupBy({ by: ['approval'], where, _sum: { amount: true } }),
     ]);
     const users = new Map((await this.prisma.user.findMany({ where: { id: { in: [...new Set(rows.map((r) => r.createdById))] } }, select: { id: true, displayName: true } })).map((u) => [u.id, u.displayName]));
+    const empIds = [...new Set(rows.map((r) => r.employeeId).filter((x): x is string => !!x))];
+    const employees = new Map((empIds.length ? await this.prisma.employee.findMany({ where: { id: { in: empIds } }, select: { id: true, code: true, name: true } }) : []).map((x) => [x.id, x]));
     const sumOf = (a: string) => (sums.find((s) => s.approval === a)?._sum.amount ?? new Prisma.Decimal(0)).toFixed(2);
     return {
       total,
       page: f.page,
       pageSize: f.pageSize,
       totals: { approved: sumOf('APPROVED'), pending: sumOf('PENDING'), rejected: sumOf('REJECTED') },
-      items: rows.map((r) => ({ ...r, amount: r.amount.toFixed(2), createdByName: users.get(r.createdById) ?? null })),
+      items: rows.map((r) => ({ ...r, amount: r.amount.toFixed(2), employee: r.employeeId ? employees.get(r.employeeId) ?? null : null, createdByName: users.get(r.createdById) ?? null })),
     };
+  }
+
+  /** Employees an expense can be charged to (names only, no salary data), limited to the user's branches. */
+  employeeOptions(user: AuthUser) {
+    return this.prisma.employee.findMany({
+      where: { status: { not: 'TERMINATED' }, ...(user.isSuperAdmin ? {} : { branchId: { in: user.branches.map((b) => b.id) } }) },
+      select: { id: true, code: true, name: true },
+      orderBy: { name: 'asc' },
+    });
   }
 
   /** Receipt photo / PDF (R20). Content-sniffed; stored under storage/expenses/<id>/. */
@@ -273,6 +291,12 @@ export class ExpensesController {
   @RequirePermission('finance.expenses.create')
   list(@CurrentUser() user: AuthUser, @Query() query: unknown) {
     return this.expenses.list(user, parse(listExpensesSchema, query));
+  }
+
+  @Get('expenses/employee-options')
+  @RequirePermission('finance.expenses.create')
+  employeeOptions(@CurrentUser() user: AuthUser) {
+    return this.expenses.employeeOptions(user);
   }
 
   @Get('expenses/:id')

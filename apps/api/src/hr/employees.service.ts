@@ -46,6 +46,7 @@ export const employeeSchema = z.object({
   baseSalary: decimalText(10_000_000, 'اكتب الراتب الأساسي'),
   dailyHours: optionalDecimal(24, 'ساعات العمل من 1 إلى 24'),
   monthlyLeaveDays: z.coerce.number().int().min(0).max(31).optional().nullable(),
+  annualLeaveDays: z.coerce.number().int().min(0).max(60).optional().nullable(),
   commissionPercent: optionalDecimal(100, 'النسبة من 0 إلى 100'),
   status: z.enum(['ACTIVE', 'ON_LEAVE', 'SUSPENDED', 'TERMINATED']).default('ACTIVE'),
   notes: optionalText(1000),
@@ -68,7 +69,7 @@ const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'التاريخ بصيغة 
 export const attendanceSchema = z.object({
   employeeId: z.string().uuid(),
   workDate: date,
-  status: z.enum(['PRESENT', 'ABSENT', 'LEAVE', 'HOLIDAY']).default('PRESENT'),
+  status: z.enum(['PRESENT', 'ABSENT', 'LEAVE', 'HOLIDAY', 'ANNUAL_LEAVE']).default('PRESENT'),
   checkIn: time,
   checkOut: time,
   /** Left empty, late / overtime minutes are worked out from the times and the settings. */
@@ -116,8 +117,34 @@ const STATUS_WORDS: Record<string, AttendanceStatus> = {
   absent: 'ABSENT', غائب: 'ABSENT', غياب: 'ABSENT',
   leave: 'LEAVE', إجازة: 'LEAVE', اجازة: 'LEAVE',
   holiday: 'HOLIDAY', عطلة: 'HOLIDAY', 'إجازة رسمية': 'HOLIDAY',
+  'annual leave': 'ANNUAL_LEAVE', annual: 'ANNUAL_LEAVE', 'إجازة سنوية': 'ANNUAL_LEAVE', 'اجازة سنوية': 'ANNUAL_LEAVE', سنوية: 'ANNUAL_LEAVE',
 };
 const MAX_IMPORT_ROWS = 5000;
+
+/**
+ * Yearly paid-leave balance. Entitlement = the employee's own days or the settings default; in the year the employee
+ * was hired it is prorated by the months left (hired in July → 6/12). Unused days do not carry over to the next year.
+ */
+export async function leaveBalance(
+  db: Pick<Tx, 'attendance'>,
+  e: { id: string; hireDate: Date; annualLeaveDays: number | null },
+  year: number,
+  defaultDays: number,
+  excludeDate?: Date,
+) {
+  const full = e.annualLeaveDays ?? defaultDays;
+  const hiredYear = e.hireDate.getUTCFullYear();
+  const months = hiredYear > year ? 0 : hiredYear < year ? 12 : 12 - e.hireDate.getUTCMonth();
+  const entitlement = Math.floor((full * months) / 12);
+  const taken = await db.attendance.count({
+    where: {
+      employeeId: e.id,
+      status: 'ANNUAL_LEAVE',
+      workDate: { gte: new Date(Date.UTC(year, 0, 1)), lte: new Date(Date.UTC(year, 11, 31)), ...(excludeDate ? { not: excludeDate } : {}) },
+    },
+  });
+  return { entitlement, taken, remaining: entitlement - taken };
+}
 
 /** Cell → text; Excel dates become YYYY-MM-DD, Excel times (on 1899-12-30) become HH:mm. */
 function cellText(v: ExcelJS.CellValue): string {
@@ -202,6 +229,7 @@ export class EmployeesService {
       baseSalary: new Prisma.Decimal(input.baseSalary),
       dailyHours: input.dailyHours ? new Prisma.Decimal(input.dailyHours) : null,
       monthlyLeaveDays: input.monthlyLeaveDays ?? null,
+      annualLeaveDays: input.annualLeaveDays ?? null,
       commissionPercent: input.commissionPercent ? new Prisma.Decimal(input.commissionPercent) : null,
       status: input.status,
       notes: input.notes,
@@ -229,7 +257,7 @@ export class EmployeesService {
     const data = this.data(input);
     if (!user.permissions.has('hr.payroll.manage')) {
       // Without payroll rights the pay terms stay as they are.
-      const pay = { baseSalary: before.baseSalary, dailyHours: before.dailyHours, monthlyLeaveDays: before.monthlyLeaveDays, commissionPercent: before.commissionPercent };
+      const pay = { baseSalary: before.baseSalary, dailyHours: before.dailyHours, monthlyLeaveDays: before.monthlyLeaveDays, annualLeaveDays: before.annualLeaveDays, commissionPercent: before.commissionPercent };
       Object.assign(data, pay);
     }
     await this.prisma.$transaction(async (tx) => {
@@ -237,6 +265,15 @@ export class EmployeesService {
       await this.audit.record(tx, { ...ctx, branchId: input.branchId }, { action: 'employee.update', entityType: 'Employee', entityId: id, before, after: data });
     });
     return this.get(user, id);
+  }
+
+  /** Annual leave for one year: entitlement (prorated in the hiring year), days taken, days left. */
+  async leave(user: AuthUser, id: string, year: number) {
+    const e = await this.prisma.employee.findUnique({ where: { id } });
+    if (!e) throw notFound('الموظف');
+    assertBranchAccess(user, e.branchId);
+    const rules = await this.settings.get('payroll.rules');
+    return { year, ...(await leaveBalance(this.prisma, e, year, rules.annualLeaveDays)) };
   }
 
   // ── attendance ──
@@ -269,6 +306,14 @@ export class EmployeesService {
     const overtime = !present ? 0 : input.overtimeMinutes ?? (worked !== null ? Math.max(0, worked - Math.round(hours * 60)) : 0);
     const data = { status: input.status, checkIn, checkOut, lateMinutes: late, overtimeMinutes: overtime, note: input.note, source };
     const workDate = new Date(`${input.workDate}T00:00:00Z`);
+    if (input.status === 'ANNUAL_LEAVE') {
+      // Paid leave comes out of the yearly balance; the day being saved is not counted twice.
+      const year = Number(input.workDate.slice(0, 4));
+      const b = await leaveBalance(tx, e, year, rules.annualLeaveDays, workDate);
+      if (b.remaining < 1) {
+        throw new AppError('LEAVE_BALANCE', `رصيد الإجازة السنوية لـ ${e.name} في ${year} خلص (المستحق ${b.entitlement} يوم، اتاخد ${b.taken})`, HttpStatus.CONFLICT, { ...b, employeeId: e.id });
+      }
+    }
     return tx.attendance.upsert({ where: { employeeId_workDate: { employeeId: e.id, workDate } }, create: { employeeId: e.id, workDate, ...data }, update: data });
   }
 
@@ -323,7 +368,7 @@ export class EmployeesService {
     return {
       month: q.month,
       records,
-      summary: { present: count('PRESENT'), absent: count('ABSENT'), leave: count('LEAVE'), holiday: count('HOLIDAY'), lateMinutes: rows.reduce((s, r) => s + r.lateMinutes, 0), overtimeMinutes: rows.reduce((s, r) => s + r.overtimeMinutes, 0) },
+      summary: { present: count('PRESENT'), absent: count('ABSENT'), leave: count('LEAVE'), holiday: count('HOLIDAY'), annualLeave: count('ANNUAL_LEAVE'), lateMinutes: rows.reduce((s, r) => s + r.lateMinutes, 0), overtimeMinutes: rows.reduce((s, r) => s + r.overtimeMinutes, 0) },
     };
   }
 
@@ -440,6 +485,13 @@ export class EmployeesController {
   @RequirePermission('hr.employees.manage')
   update(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() body: unknown, @Req() req: AppRequest) {
     return this.employees.update(user, auditCtx(req), parse(uuid, id), parse(employeeSchema, body));
+  }
+
+  @Get('employees/:id/leave')
+  @RequirePermission('hr.employees.manage')
+  leave(@CurrentUser() user: AuthUser, @Param('id') id: string, @Query('year') year?: string) {
+    const y = parse(z.coerce.number().int().min(2000).max(2100).optional(), year) ?? Number(new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Cairo' }).slice(0, 4));
+    return this.employees.leave(user, parse(uuid, id), y);
   }
 
   @Get('attendance')

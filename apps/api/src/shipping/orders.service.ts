@@ -826,7 +826,7 @@ export class OrdersService {
         items: { orderBy: { lineNo: 'asc' }, include: { variant: { select: { seq: true, product: { select: { code: true } }, barcodes: { select: { value: true }, take: 1, orderBy: { createdAt: 'asc' } } } } } },
         statusHistory: { orderBy: { createdAt: 'asc' } },
         payments: { orderBy: { createdAt: 'asc' }, include: { method: { select: { nameAr: true, nameEn: true } }, financialAccount: { select: { name: true } } } },
-        invoice: { select: { id: true, number: true } },
+        invoice: { select: { id: true, number: true, returnedTotal: true, items: { select: { quantity: true, returnedQty: true } } } },
         shippingCompany: { select: { id: true, name: true } },
         customer: { select: { id: true, code: true, name: true } },
         settlementLines: { include: { settlement: { select: { id: true, number: true, settlementDate: true } } } },
@@ -842,6 +842,10 @@ export class OrdersService {
       statusHistory: o.statusHistory.map((h) => ({ ...h, userName: h.userId ? (names.get(h.userId) ?? null) : null })),
       payments: o.payments.map((p) => ({ ...p, userName: names.get(p.createdById) ?? null })),
       refundable: o.prepaidAmount.minus(o.depositApplied).toFixed(2),
+      // After delivery the customer returns against the sales invoice (returns screen); the order shows the result.
+      invoice: o.invoice
+        ? { id: o.invoice.id, number: o.invoice.number, returnedTotal: o.invoice.returnedTotal.toFixed(2), returnable: o.invoice.items.some((i) => i.returnedQty < i.quantity) }
+        : null,
     };
   }
 }

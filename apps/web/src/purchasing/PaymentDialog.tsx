@@ -16,14 +16,19 @@ export function PaymentDialog({
   title,
   path,
   suggested,
+  hint,
+  successKey = 'purchases.paid_ok',
   onClose,
 }: {
   title: string;
+  hint?: string;
+  successKey?: string;
   /** `/suppliers/:id/payments` or `/purchases/:id/payments` */
   path: string;
   suggested?: string;
   onClose: () => void;
 }) {
+  // Also used for refunds from a supplier (`/suppliers/:id/refunds`): same fields, money comes in instead.
   const { t, i18n } = useTranslation();
   const locale = i18n.language as Locale;
   const qc = useQueryClient();
@@ -38,7 +43,7 @@ export function PaymentDialog({
   const pay = useMutation({
     mutationFn: () => api.post<{ number: string }>(path, { accountId: account, amount, reference: reference || null, notes: notes || null }),
     onSuccess: (r) => {
-      toast.success(t('purchases.paid_ok', { number: r.number }));
+      toast.success(t(successKey as never, { number: r.number }));
       for (const k of ['purchase', 'purchases', 'supplier', 'suppliers', 'supplier-statement', 'supplier-payments', 'financial-accounts']) void qc.invalidateQueries({ queryKey: [k] });
       onClose();
     },
@@ -51,6 +56,7 @@ export function PaymentDialog({
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
         </DialogHeader>
+        {hint && <p className="text-sm text-stone-600">{hint}</p>}
         <form
           className="grid gap-3"
           onSubmit={(e) => {
