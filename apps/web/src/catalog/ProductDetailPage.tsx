@@ -112,7 +112,7 @@ export function ProductDetailPage() {
 
       <div className="grid gap-4 md:grid-cols-[180px_1fr]">
         <div className="aspect-square overflow-hidden rounded-xl border border-stone-200 bg-tint/30">
-          {primary ? <img src={fileUrl(primary.path)!} alt="" className="size-full object-cover" /> : <div className="grid size-full place-items-center text-4xl font-bold text-taupe">S</div>}
+          {primary ? <img src={fileUrl(primary.path)!} alt="" className="size-full object-cover" /> : <div className="grid size-full place-items-center p-6"><img src="/brand/logo-trimmed.svg" alt="" className="w-full opacity-40 dark:hidden" /><img src="/brand/logo-trimmed-beige.svg" alt="" className="hidden w-full opacity-40 dark:block" /></div>}
         </div>
         <Card>
           <CardContent className="grid grid-cols-2 gap-4 pt-5 sm:grid-cols-4">

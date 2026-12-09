@@ -44,6 +44,20 @@ export class RequestIdMiddleware implements NestMiddleware {
   }
 }
 
+/** Prisma: no connection free in time (P2024) or a transaction could not start in time (P2028). */
+function isBusy(e: unknown) {
+  const code = (e as { code?: unknown })?.code;
+  return code === 'P2024' || code === 'P2028';
+}
+
+/** The database connection was lost (restart, network, admin) — nothing half-written: retry is safe. */
+function isDbDown(e: unknown) {
+  const code = (e as { code?: unknown })?.code;
+  if (code === 'P1001' || code === 'P1002' || code === 'P1017') return true;
+  const m = e instanceof Error ? e.message : '';
+  return /57P01|57P02|57P03|Server has closed the connection|Can't reach database server|Connection terminated/i.test(m);
+}
+
 /** Uniform error body: { error: { code, message, details }, requestId }. Internal errors never leak stack traces. */
 @Catch()
 export class AllExceptionsFilter implements ExceptionFilter {
@@ -68,6 +82,20 @@ export class AllExceptionsFilter implements ExceptionFilter {
       status = exception.getStatus();
       code = STATUS_CODES[status] ?? 'HTTP_ERROR';
       message = exception.message;
+    } else if (isDbDown(exception)) {
+      status = HttpStatus.SERVICE_UNAVAILABLE;
+      code = 'DB_UNAVAILABLE';
+      message = 'الاتصال بقاعدة البيانات اتقطع لحظيًا — حاول تاني';
+      res.setHeader('Retry-After', '2');
+      this.logger.warn(`[${req.requestId}] ${req.method} ${req.url} database connection lost`);
+    } else if (isBusy(exception)) {
+      // Every database connection is taken (a burst of requests): nothing was written, the client may retry
+      // (the POS retries a sale with the same idempotency key, so it can never be recorded twice).
+      status = HttpStatus.SERVICE_UNAVAILABLE;
+      code = 'SERVER_BUSY';
+      message = 'الخادم مشغول لحظيًا — حاول تاني';
+      res.setHeader('Retry-After', '1');
+      this.logger.warn(`[${req.requestId}] ${req.method} ${req.url} busy: ${(exception as Error).message.split('\n').pop()}`);
     } else {
       this.logger.error(`[${req.requestId}] ${req.method} ${req.url}`, exception instanceof Error ? exception.stack : String(exception));
     }

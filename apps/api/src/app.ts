@@ -1,6 +1,7 @@
 import {
   INestApplication,
   Injectable,
+  Logger,
   MiddlewareConsumer,
   Module,
   NestModule,
@@ -33,6 +34,28 @@ import { InventoryController, StocktakesController } from './inventory/inventory
 import { InventoryService } from './inventory/inventory.service';
 import { StocktakeService } from './inventory/stocktake.service';
 import { SettingsController, SettingsService } from './settings/settings.service';
+import { FinancialAccountsController } from './finance/cash';
+import { ExpensesController, ExpensesService } from './finance/expenses.service';
+import { LedgerController, LedgerService } from './finance/ledger.service';
+import { TreasuryController, TreasuryService } from './finance/treasury.service';
+import { PurchasesController, SuppliersController } from './purchasing/purchasing.controller';
+import { PurchasesService } from './purchasing/purchases.service';
+import { SuppliersService } from './purchasing/suppliers.service';
+import { OverrideController } from './pos/override';
+import { PosController } from './pos/pos.controller';
+import { ReturnsService } from './pos/returns.service';
+import { SalesService } from './pos/sales.service';
+import { ShiftsController, ShiftsService } from './pos/shifts.service';
+import { CustomersController, CustomersService } from './customers/customers.service';
+import { CarriersService } from './shipping/carriers.service';
+import { OrdersService } from './shipping/orders.service';
+import { ShippingController } from './shipping/shipping.controller';
+import { EmployeesController, EmployeesService } from './hr/employees.service';
+import { PayrollController, PayrollService } from './hr/payroll.service';
+import { ReportsController, ReportsService } from './reports/reports.service';
+import { NotificationScheduler, NotificationsController, NotificationsService } from './notifications/notifications.service';
+import { SyncController, SyncScheduler, SyncService } from './sync/sync.service';
+import { BackupController, BackupScheduler, BackupService } from './backup/backup.service';
 
 // Health stays reachable without a session (status bar, service watchdog).
 Public()(SystemController);
@@ -42,6 +65,12 @@ class SystemSeeder implements OnApplicationBootstrap {
   constructor(private readonly prisma: PrismaService) {}
   async onApplicationBootstrap() {
     await seedSystemData(this.prisma);
+    // With ctype "C" PostgreSQL does not see Arabic letters as letters: the trigram indexes cannot serve Arabic
+    // searches and every product search reads the whole table. The database must be created with a real locale.
+    const [db] = await this.prisma.$queryRaw<{ ctype: string }[]>`SELECT datctype AS ctype FROM pg_database WHERE datname = current_database()`;
+    if (['C', 'POSIX'].includes(db?.ctype ?? '')) {
+      new Logger('Database').warn('LC_CTYPE is "C": Arabic search cannot use its indexes (slow with a large catalogue). Create the database with a real locale — see DEPLOYMENT.md.');
+    }
   }
 }
 
@@ -63,6 +92,24 @@ class SystemSeeder implements OnApplicationBootstrap {
     BarcodesController,
     InventoryController,
     StocktakesController,
+    FinancialAccountsController,
+    SuppliersController,
+    PurchasesController,
+    OverrideController,
+    ShiftsController,
+    PosController,
+    TreasuryController,
+    ExpensesController,
+    LedgerController,
+    // After PosController: /customers/search and /customers/quick must win over /customers/:id.
+    CustomersController,
+    ShippingController,
+    EmployeesController,
+    PayrollController,
+    ReportsController,
+    NotificationsController,
+    SyncController,
+    BackupController,
   ],
   providers: [
     SystemSeeder,
@@ -75,6 +122,26 @@ class SystemSeeder implements OnApplicationBootstrap {
     ImportExportService,
     InventoryService,
     StocktakeService,
+    SuppliersService,
+    PurchasesService,
+    ShiftsService,
+    SalesService,
+    ReturnsService,
+    TreasuryService,
+    ExpensesService,
+    LedgerService,
+    CustomersService,
+    OrdersService,
+    CarriersService,
+    EmployeesService,
+    PayrollService,
+    ReportsService,
+    NotificationsService,
+    NotificationScheduler,
+    SyncService,
+    SyncScheduler,
+    BackupService,
+    BackupScheduler,
     { provide: APP_GUARD, useClass: AuthGuard },
   ],
 })

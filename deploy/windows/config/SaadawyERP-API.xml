@@ -1,0 +1,21 @@
+<!-- Windows service for the Saadawy ERP API (WinSW). Starts at boot, before anyone signs in, after PostgreSQL. -->
+<service>
+  <id>SaadawyERP-API</id>
+  <name>Saadawy ERP - API</name>
+  <description>Saadawy ERP server (NestJS). Listens on 127.0.0.1 only; Caddy serves it over HTTPS.</description>
+  <executable>%BASE%\..\runtime\node.exe</executable>
+  <arguments>"%BASE%\..\app\api\dist\main.js"</arguments>
+  <workingdirectory>%BASE%\..</workingdirectory>
+  <depend>postgresql-x64-17</depend>
+  <startmode>Automatic</startmode>
+  <onfailure action="restart" delay="5 sec" />
+  <onfailure action="restart" delay="10 sec" />
+  <onfailure action="restart" delay="30 sec" />
+  <resetfailure>1 hour</resetfailure>
+  <stoptimeout>20 sec</stoptimeout>
+  <logpath>%BASE%\..\logs</logpath>
+  <log mode="roll-by-size">
+    <sizeThreshold>10240</sizeThreshold>
+    <keepFiles>8</keepFiles>
+  </log>
+</service>

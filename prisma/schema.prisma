@@ -270,6 +270,7 @@ model Branch {
   devices           Device[]
   financialAccounts FinancialAccount[]
   employees         Employee[]         @relation("EmployeeBranch")
+  payrollRuns       PayrollRun[]       @relation("PayrollRunBranch")
   userBranches      UserBranch[]
   salesInvoices     SalesInvoice[]
   purchaseInvoices  PurchaseInvoice[]
@@ -343,6 +344,7 @@ model User {
   permissionOverrides UserPermission[]
   sessions            UserSession[]
   loginAttempts       LoginAttempt[]
+  notifications       NotificationRecipient[]
 
   @@map("users")
 }
@@ -550,6 +552,8 @@ model ProductVariant {
   avgCost   Decimal      @default(0) @db.Decimal(14, 4) // moving weighted average (D11)
   imagePath String?
   status    RecordStatus @default(ACTIVE)
+  // The matching colour row on the website (product_variants.id there); default variants match by SKU instead.
+  websiteVariantId String? @unique @db.Uuid
   createdAt DateTime     @default(now()) @db.Timestamptz(3)
   updatedAt DateTime     @updatedAt @db.Timestamptz(3)
 
@@ -829,13 +833,40 @@ model Supplier {
   address          String?
   paymentTermsDays Int?
   notes            String?
+  // Amount owed to the supplier when the system starts (posted once as a journal entry; + = we owe them).
+  openingBalance   Decimal      @default(0) @db.Decimal(14, 2)
   status           RecordStatus @default(ACTIVE)
   createdAt        DateTime     @default(now()) @db.Timestamptz(3)
-  // Balance is NOT stored: it is derived from the ledger (opening + purchases − payments − returns).
+  // Current balance is NOT stored: it is derived from the ledger (journal lines on 2100 with this supplierId).
 
   purchases PurchaseInvoice[]
+  payments  SupplierPayment[]
 
   @@map("suppliers")
+}
+
+// Money paid to a supplier (optionally against one purchase invoice).
+model SupplierPayment {
+  id             String   @id @default(uuid(7)) @db.Uuid
+  number         String   @unique // SPY-01-000001
+  supplierId     String   @db.Uuid
+  purchaseId     String?  @db.Uuid
+  accountId      String   @db.Uuid
+  amount         Decimal  @db.Decimal(14, 2)
+  paidAt         DateTime @default(now()) @db.Timestamptz(3)
+  reference      String?
+  notes          String?
+  journalEntryId String?  @db.Uuid
+  createdById    String   @db.Uuid
+  createdAt      DateTime @default(now()) @db.Timestamptz(3)
+
+  supplier Supplier         @relation(fields: [supplierId], references: [id])
+  purchase PurchaseInvoice? @relation(fields: [purchaseId], references: [id])
+  account  FinancialAccount @relation(fields: [accountId], references: [id])
+
+  @@index([supplierId, paidAt])
+  @@index([purchaseId])
+  @@map("supplier_payments")
 }
 
 // ───────────────────────────── Purchasing ─────────────────────────────
@@ -854,33 +885,47 @@ model PurchaseInvoice {
   extraCosts        Decimal        @default(0) @db.Decimal(14, 2) // allocated into unit cost (landed cost)
   taxTotal          Decimal        @default(0) @db.Decimal(14, 2)
   grandTotal        Decimal        @db.Decimal(14, 2)
+  receivedTotal     Decimal        @default(0) @db.Decimal(14, 2) // value of goods received so far (= amount owed)
+  returnedTotal     Decimal        @default(0) @db.Decimal(14, 2)
+  paidTotal         Decimal        @default(0) @db.Decimal(14, 2)
   notes             String?
   createdById       String         @db.Uuid
-  postedAt          DateTime?      @db.Timestamptz(3)
+  postedAt          DateTime?      @db.Timestamptz(3) // confirmed: lines locked, landed costs fixed
   createdAt         DateTime       @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime       @default(now()) @updatedAt @db.Timestamptz(3)
+  version           Int            @default(1)
 
   branch   Branch            @relation(fields: [branchId], references: [id])
   supplier Supplier          @relation(fields: [supplierId], references: [id])
   items    PurchaseItem[]
   receipts PurchaseReceipt[]
   returns  PurchaseReturn[]
+  payments SupplierPayment[]
 
   @@index([supplierId, purchaseDate])
   @@map("purchase_invoices")
 }
 
 model PurchaseItem {
-  id             String    @id @default(uuid(7)) @db.Uuid
-  purchaseId     String    @db.Uuid
-  variantId      String    @db.Uuid
-  quantity       Int
-  receivedQty    Int       @default(0)
-  unitCost       Decimal   @db.Decimal(14, 4)
-  discount       Decimal   @default(0) @db.Decimal(14, 2)
-  landedUnitCost Decimal?  @db.Decimal(14, 4) // after allocated discounts & extra costs
-  batchNumber    String?
-  productionDate DateTime? @db.Date
-  expiryDate     DateTime? @db.Date
+  id                String    @id @default(uuid(7)) @db.Uuid
+  purchaseId        String    @db.Uuid
+  variantId         String    @db.Uuid
+  quantity          Int
+  receivedQty       Int       @default(0)
+  unitCost          Decimal   @db.Decimal(14, 4)
+  discount          Decimal   @default(0) @db.Decimal(14, 2)
+  lineNo            Int       @default(0)
+  // Landed cost (set on confirmation): qty × unitCost − line discount − share of invoice discount + share of extra costs.
+  allocatedDiscount Decimal   @default(0) @db.Decimal(14, 2)
+  allocatedExtra    Decimal   @default(0) @db.Decimal(14, 2)
+  landedTotal       Decimal?  @db.Decimal(14, 2)
+  landedUnitCost    Decimal?  @db.Decimal(14, 4) // landedTotal / quantity
+  receivedValue     Decimal   @default(0) @db.Decimal(14, 2)
+  returnedQty       Int       @default(0)
+  returnedValue     Decimal   @default(0) @db.Decimal(14, 2)
+  batchNumber       String?
+  productionDate    DateTime? @db.Date
+  expiryDate        DateTime? @db.Date
 
   purchase PurchaseInvoice @relation(fields: [purchaseId], references: [id])
   variant  ProductVariant  @relation(fields: [variantId], references: [id])
@@ -889,12 +934,14 @@ model PurchaseItem {
 }
 
 model PurchaseReceipt {
-  id           String   @id @default(uuid(7)) @db.Uuid
-  purchaseId   String   @db.Uuid
-  receivedAt   DateTime @default(now()) @db.Timestamptz(3)
-  receivedById String   @db.Uuid
-  lines        Json // [{ purchaseItemId, quantity }] — stock movements reference this receipt
-  notes        String?
+  id             String   @id @default(uuid(7)) @db.Uuid
+  purchaseId     String   @db.Uuid
+  receivedAt     DateTime @default(now()) @db.Timestamptz(3)
+  receivedById   String   @db.Uuid
+  lines          Json // [{ purchaseItemId, quantity }] — stock movements reference this receipt
+  totalValue     Decimal  @default(0) @db.Decimal(14, 2)
+  journalEntryId String?  @db.Uuid
+  notes          String?
 
   purchase PurchaseInvoice @relation(fields: [purchaseId], references: [id])
 
@@ -902,14 +949,15 @@ model PurchaseReceipt {
 }
 
 model PurchaseReturn {
-  id          String   @id @default(uuid(7)) @db.Uuid
-  number      String   @unique
-  purchaseId  String   @db.Uuid
-  total       Decimal  @db.Decimal(14, 2)
-  lines       Json // [{ purchaseItemId, variantId, quantity, unitCost }]
-  reason      String?
-  createdById String   @db.Uuid
-  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+  id             String   @id @default(uuid(7)) @db.Uuid
+  number         String   @unique
+  purchaseId     String   @db.Uuid
+  total          Decimal  @db.Decimal(14, 2)
+  lines          Json // [{ purchaseItemId, variantId, quantity, unitCost }]
+  reason         String?
+  journalEntryId String?  @db.Uuid
+  createdById    String   @db.Uuid
+  createdAt      DateTime @default(now()) @db.Timestamptz(3)
 
   purchase PurchaseInvoice @relation(fields: [purchaseId], references: [id])
 
@@ -956,9 +1004,14 @@ model SalesInvoice {
   invoiceDiscountValue Decimal?       @db.Decimal(14, 2)
   invoiceDiscountTotal Decimal        @default(0) @db.Decimal(14, 2)
   taxTotal             Decimal        @default(0) @db.Decimal(14, 2)
+  shippingFee          Decimal        @default(0) @db.Decimal(14, 2) // shipping orders: charged to the customer, in grandTotal
   grandTotal           Decimal        @db.Decimal(14, 2)
   paidTotal            Decimal        @default(0) @db.Decimal(14, 2)
   changeDue            Decimal        @default(0) @db.Decimal(14, 2)
+  // Exchange: value of returned goods applied to this invoice instead of money (store credit).
+  creditTotal          Decimal        @default(0) @db.Decimal(14, 2)
+  returnedTotal        Decimal        @default(0) @db.Decimal(14, 2)
+  heldLabel            String? // shown in the held-invoices list (customer / note)
   costTotal            Decimal        @default(0) @db.Decimal(14, 2) // COGS snapshot
   discountApprovedById String?        @db.Uuid
   notes                String?
@@ -1047,6 +1100,13 @@ model Return {
   reason            String
   createdById       String         @db.Uuid
   approvedById      String?        @db.Uuid
+  branchId          String?        @db.Uuid
+  shiftId           String?        @db.Uuid
+  deviceId          String?        @db.Uuid
+  refundAccountId   String?        @db.Uuid
+  cashRefund        Decimal        @default(0) @db.Decimal(14, 2) // money given back
+  exchangeCredit    Decimal        @default(0) @db.Decimal(14, 2) // value applied to the exchange invoice
+  journalEntryId    String?        @db.Uuid
   createdAt         DateTime       @default(now()) @db.Timestamptz(3)
 
   invoice SalesInvoice @relation(fields: [invoiceId], references: [id])
@@ -1140,6 +1200,13 @@ model ShippingOrder {
   grandTotal        Decimal          @db.Decimal(14, 2)
   prepaidAmount     Decimal          @default(0) @db.Decimal(14, 2)
   codAmount         Decimal          @default(0) @db.Decimal(14, 2)
+  // Customer money received before delivery (payments − refunds); sits in 2400 until the order is delivered.
+  depositApplied    Decimal          @default(0) @db.Decimal(14, 2) // part of prepaidAmount moved to revenue at delivery
+  codDue            Decimal          @default(0) @db.Decimal(14, 2) // owed by the carrier after delivery (D13)
+  costTotal         Decimal          @default(0) @db.Decimal(14, 2) // cost of goods handed to the carrier
+  shippedAt         DateTime?        @db.Timestamptz(3)
+  deliveredAt       DateTime?        @db.Timestamptz(3)
+  cancelReason      String?
   shippingCompanyId String?          @db.Uuid
   trackingNumber    String?
   customerNotes     String?
@@ -1165,13 +1232,18 @@ model ShippingOrder {
 }
 
 model ShippingOrderItem {
-  id          String  @id @default(uuid(7)) @db.Uuid
-  orderId     String  @db.Uuid
-  variantId   String  @db.Uuid
-  quantity    Int
-  unitPrice   Decimal @db.Decimal(14, 2)
-  discount    Decimal @default(0) @db.Decimal(14, 2)
-  returnedQty Int     @default(0)
+  id           String   @id @default(uuid(7)) @db.Uuid
+  orderId      String   @db.Uuid
+  variantId    String   @db.Uuid
+  quantity     Int
+  unitPrice    Decimal  @db.Decimal(14, 2)
+  discount     Decimal  @default(0) @db.Decimal(14, 2)
+  lineNo       Int      @default(1)
+  nameSnapshot String   @default("")
+  netTotal     Decimal  @default(0) @db.Decimal(14, 2) // after own discount and share of the order discount
+  unitCost     Decimal? @db.Decimal(14, 4) // WAC when handed to the carrier
+  deliveredQty Int      @default(0)
+  returnedQty  Int      @default(0) // came back to stock (refused / not delivered)
 
   order   ShippingOrder  @relation(fields: [orderId], references: [id])
   variant ProductVariant @relation(fields: [variantId], references: [id])
@@ -1258,12 +1330,16 @@ model FinancialAccount {
   ledgerAccountId String               @db.Uuid
   allowNegative   Boolean              @default(false)
   status          RecordStatus         @default(ACTIVE)
+  isDefault       Boolean              @default(false) // the branch's main cash box
+  // Running balance, changed ONLY together with a financial_transactions row (row-locked);
+  // CHECK constraint: cannot go below zero unless allowNegative.
+  balance         Decimal              @default(0) @db.Decimal(14, 2)
   createdAt       DateTime             @default(now()) @db.Timestamptz(3)
-  // Balance is derived from financial_transactions; a cached value is kept in a view.
 
   branch            Branch?                @relation(fields: [branchId], references: [id])
   ledgerAccount     LedgerAccount          @relation(fields: [ledgerAccountId], references: [id])
   transactions      FinancialTransaction[]
+  supplierPayments  SupplierPayment[]
   payments          Payment[]
   paymentMethods    PaymentMethod[]
   devices           Device[]               @relation("DeviceCashAccount")
@@ -1344,23 +1420,25 @@ model JournalLine {
 }
 
 model Shift {
-  id            String      @id @default(uuid(7)) @db.Uuid
-  number        String      @unique
-  branchId      String      @db.Uuid
-  deviceId      String      @db.Uuid
-  cashAccountId String      @db.Uuid
-  openedById    String      @db.Uuid
-  openingFloat  Decimal     @db.Decimal(14, 2)
-  openedAt      DateTime    @default(now()) @db.Timestamptz(3)
-  status        ShiftStatus @default(OPEN)
-  expectedCash  Decimal?    @db.Decimal(14, 2)
-  countedCash   Decimal?    @db.Decimal(14, 2)
-  difference    Decimal?    @db.Decimal(14, 2)
-  closedById    String?     @db.Uuid
-  closedAt      DateTime?   @db.Timestamptz(3)
-  approvedById  String?     @db.Uuid
-  approvedAt    DateTime?   @db.Timestamptz(3)
-  notes         String?
+  id                String      @id @default(uuid(7)) @db.Uuid
+  number            String      @unique
+  branchId          String      @db.Uuid
+  deviceId          String      @db.Uuid
+  cashAccountId     String      @db.Uuid
+  openedById        String      @db.Uuid
+  openingFloat      Decimal     @db.Decimal(14, 2) // cash counted in the drawer at opening
+  openingSystemCash Decimal?    @db.Decimal(14, 2) // cash box balance in the system at opening
+  journalEntryId    String?     @db.Uuid // closing difference entry
+  openedAt          DateTime    @default(now()) @db.Timestamptz(3)
+  status            ShiftStatus @default(OPEN)
+  expectedCash      Decimal?    @db.Decimal(14, 2)
+  countedCash       Decimal?    @db.Decimal(14, 2)
+  difference        Decimal?    @db.Decimal(14, 2)
+  closedById        String?     @db.Uuid
+  closedAt          DateTime?   @db.Timestamptz(3)
+  approvedById      String?     @db.Uuid
+  approvedAt        DateTime?   @db.Timestamptz(3)
+  notes             String?
 
   branch      Branch           @relation(fields: [branchId], references: [id])
   device      Device           @relation(fields: [deviceId], references: [id])
@@ -1397,6 +1475,10 @@ model Expense {
   attachmentPath String?
   approval       ApprovalStatus @default(PENDING)
   approvedById   String?        @db.Uuid
+  approvedAt     DateTime?      @db.Timestamptz(3)
+  rejectReason   String?
+  // Money leaves the cash box only when the expense is approved (journal + financial transaction then).
+  journalEntryId String?        @db.Uuid
   createdById    String         @db.Uuid
   createdAt      DateTime       @default(now()) @db.Timestamptz(3)
 
@@ -1405,7 +1487,36 @@ model Expense {
   account  FinancialAccount @relation(fields: [accountId], references: [id])
 
   @@index([branchId, expenseDate])
+  @@index([approval, createdAt])
   @@map("expenses")
+}
+
+enum CashVoucherType {
+  TRANSFER
+  DEPOSIT
+  WITHDRAWAL
+}
+
+// Treasury document (R19): transfer between accounts, deposit (capital / other income), withdrawal (owner drawings).
+// Money moves through financial_transactions; this row is the numbered, printable document behind them.
+model CashVoucher {
+  id             String          @id @default(uuid(7)) @db.Uuid
+  number         String          @unique // TRF-01-000001 / DEP-01-… / WDR-01-…
+  type           CashVoucherType
+  fromAccountId  String?         @db.Uuid
+  toAccountId    String?         @db.Uuid
+  amount         Decimal         @db.Decimal(14, 2)
+  purpose        String          @db.VarChar(30) // TRANSFER | CAPITAL | OTHER_INCOME | OWNER_DRAWINGS
+  description    String
+  journalEntryId String?         @db.Uuid
+  branchId       String?         @db.Uuid
+  createdById    String          @db.Uuid
+  createdAt      DateTime        @default(now()) @db.Timestamptz(3)
+
+  @@index([type, createdAt])
+  @@index([fromAccountId])
+  @@index([toAccountId])
+  @@map("cash_vouchers")
 }
 
 // ───────────────────────────── HR & payroll ─────────────────────────────
@@ -1464,6 +1575,9 @@ model PayrollAdjustment {
   effectiveMonth String                @db.Char(7) // YYYY-MM
   reason         String?
   payrollLineId  String?               @db.Uuid // set once included in a payroll run
+  // Advances leave a cash box when recorded (Dr 1320 / Cr cash) and are recovered in the payroll run.
+  accountId      String?               @db.Uuid
+  journalEntryId String?               @db.Uuid
   createdById    String                @db.Uuid
   createdAt      DateTime              @default(now()) @db.Timestamptz(3)
 
@@ -1474,31 +1588,40 @@ model PayrollAdjustment {
 }
 
 model PayrollRun {
-  id            String        @id @default(uuid(7)) @db.Uuid
-  month         String        @db.Char(7)
-  branchId      String        @db.Uuid
-  status        PayrollStatus @default(DRAFT)
-  rulesSnapshot Json // formulas & settings used, so a run is reproducible
-  approvedById  String?       @db.Uuid
-  paidAt        DateTime?     @db.Timestamptz(3)
-  createdAt     DateTime      @default(now()) @db.Timestamptz(3)
+  id             String        @id @default(uuid(7)) @db.Uuid
+  number         String        @unique // PAY-01-000001
+  month          String        @db.Char(7)
+  branchId       String        @db.Uuid
+  status         PayrollStatus @default(DRAFT)
+  rulesSnapshot  Json // formulas & settings used, so a run is reproducible
+  approvedById   String?       @db.Uuid
+  approvedAt     DateTime?     @db.Timestamptz(3)
+  journalEntryId String?       @db.Uuid // accrual on approval: Dr 5400 / Cr 1320 advances, Cr 2200 net
+  paidAt         DateTime?     @db.Timestamptz(3)
+  createdById    String        @db.Uuid
+  createdAt      DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime      @updatedAt @db.Timestamptz(3)
 
-  lines PayrollLine[]
+  branch Branch        @relation("PayrollRunBranch", fields: [branchId], references: [id])
+  lines  PayrollLine[]
 
   @@unique([month, branchId])
   @@map("payroll_runs")
 }
 
 model PayrollLine {
-  id                String  @id @default(uuid(7)) @db.Uuid
-  runId             String  @db.Uuid
-  employeeId        String  @db.Uuid
-  baseSalary        Decimal @db.Decimal(14, 2)
-  additions         Decimal @db.Decimal(14, 2)
-  deductions        Decimal @db.Decimal(14, 2)
-  netPay            Decimal @db.Decimal(14, 2)
+  id                String    @id @default(uuid(7)) @db.Uuid
+  runId             String    @db.Uuid
+  employeeId        String    @db.Uuid
+  baseSalary        Decimal   @db.Decimal(14, 2)
+  additions         Decimal   @db.Decimal(14, 2)
+  deductions        Decimal   @db.Decimal(14, 2)
+  netPay            Decimal   @db.Decimal(14, 2)
   breakdown         Json
-  paidFromAccountId String? @db.Uuid
+  paidFromAccountId String?   @db.Uuid
+  paidAt            DateTime? @db.Timestamptz(3)
+  paidById          String?   @db.Uuid
+  paymentJournalId  String?   @db.Uuid
 
   run      PayrollRun @relation(fields: [runId], references: [id])
   employee Employee   @relation(fields: [employeeId], references: [id])
@@ -1562,6 +1685,7 @@ model Notification {
   recipients NotificationRecipient[]
 
   @@index([type, resolvedAt])
+  @@index([lastOccurredAt])
   @@map("notifications")
 }
 
@@ -1571,6 +1695,7 @@ model NotificationRecipient {
   readAt         DateTime? @db.Timestamptz(3)
 
   notification Notification @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@id([notificationId, userId])
   @@index([userId, readAt])
@@ -1663,19 +1788,33 @@ model SyncState {
 
 model BackupLog {
   id            String       @id @default(uuid(7)) @db.Uuid
-  kind          String       @db.VarChar(20) // AUTO_HOURLY | DAILY | WEEKLY | MANUAL | RESTORE | RESTORE_TEST
+  /// AUTO | MANUAL | PRE_RESTORE (an archive) — RESTORE (log of a restore, no archive of its own)
+  kind          String       @db.VarChar(20)
   status        BackupStatus
-  target        String // LOCAL | NAS | CLOUD
+  /// LOCAL = the archive's home (BACKUP_DIR); extra copies are listed in `copies`
+  target        String
+  /// Archive file name inside BACKUP_DIR, e.g. saadawy-20261205-103000-auto.sdbk
+  name          String?      @unique @db.VarChar(120)
   filePath      String?
   sizeBytes     BigInt?
   sha256        String?
   encrypted     Boolean      @default(true)
+  /// [{ target: 'SECONDARY' | 'CLOUD', ok, at, error?, sizeBytes? }]
+  copies        Json         @default("[]")
+  /// Row counts, migration and files summary: the same manifest that is sealed inside the archive.
+  manifest      Json?
+  verifiedAt    DateTime?    @db.Timestamptz(3)
+  /// Result of the last restore test of this archive into a scratch database.
+  verifyResult  Json?
+  /// Retention removed the archive and its copies; the row stays as history.
+  prunedAt      DateTime?    @db.Timestamptz(3)
   startedAt     DateTime     @default(now()) @db.Timestamptz(3)
   finishedAt    DateTime?    @db.Timestamptz(3)
   error         String?
   triggeredById String?      @db.Uuid
 
   @@index([startedAt])
+  @@index([kind, status])
   @@map("backup_logs")
 }
 

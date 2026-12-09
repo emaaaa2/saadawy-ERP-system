@@ -33,8 +33,14 @@ export function onUnauthorized(fn: () => void) {
   };
 }
 
-async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
-  const headers: Record<string, string> = { Accept: 'application/json' };
+/** Cashier device bound to this browser (POS). Stored locally: it identifies the till, it is not business data. */
+export const DEVICE_KEY = 'saadawy.deviceId';
+export const boundDevice = () => localStorage.getItem(DEVICE_KEY);
+
+async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal, extra?: Record<string, string>): Promise<T> {
+  const headers: Record<string, string> = { Accept: 'application/json', ...(extra ?? {}) };
+  const device = boundDevice();
+  if (device) headers['X-Device-Id'] = device;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (method !== 'GET') headers['X-CSRF-Token'] = readCookie('csrf');
   const res = await fetch(`/api/v1${path}`, {
@@ -55,7 +61,7 @@ async function request<T>(method: string, path: string, body?: unknown, signal?:
 
 export const api = {
   get: <T>(path: string, signal?: AbortSignal) => request<T>('GET', path, undefined, signal),
-  post: <T>(path: string, body?: unknown) => request<T>('POST', path, body ?? {}),
+  post: <T>(path: string, body?: unknown, headers?: Record<string, string>) => request<T>('POST', path, body ?? {}, undefined, headers),
   patch: <T>(path: string, body: unknown) => request<T>('PATCH', path, body),
   put: <T>(path: string, body: unknown) => request<T>('PUT', path, body),
   delete: <T>(path: string) => request<T>('DELETE', path),

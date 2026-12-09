@@ -340,11 +340,12 @@ export class ProductsService {
     if (f.status === 'ALL') where.push(Prisma.sql`p.status <> 'ARCHIVED'`);
     else where.push(Prisma.sql`p.status = ${f.status}::"RecordStatus"`);
     if (f.q) {
+      // Trigram indexes on the names + unique code + barcode (resolved once, up front) combine into one BitmapOr;
+      // with a page sorted by code, PostgreSQL can also walk the code index and stop after one page.
       const like = `%${f.q}%`;
       const byCode = /^\d{1,9}$/.test(f.q) ? Prisma.sql`OR p.code = ${Number(f.q)}` : Prisma.empty;
       where.push(Prisma.sql`(p."nameAr" ILIKE ${like} OR p."nameEn" ILIKE ${like} ${byCode}
-        OR EXISTS (SELECT 1 FROM product_barcodes pb JOIN product_variants pv ON pv.id = pb."variantId"
-                   WHERE pv."productId" = p.id AND pb.value = ${f.q}))`);
+        OR p.id = ANY (ARRAY(SELECT pv."productId" FROM product_barcodes pb JOIN product_variants pv ON pv.id = pb."variantId" WHERE pb.value = ${f.q})))`);
     }
     if (f.categoryId) where.push(Prisma.sql`(p."categoryId" = ${f.categoryId}::uuid OR p."subcategoryId" = ${f.categoryId}::uuid)`);
     if (f.brandId) where.push(Prisma.sql`p."brandId" = ${f.brandId}::uuid`);
@@ -360,18 +361,31 @@ export class ProductsService {
     if (f.expiry === 'SOON') where.push(Prisma.sql`e.nearest >= CURRENT_DATE AND e.nearest <= CURRENT_DATE + ${warnDays}::int`);
     if (f.expiry === 'OK') where.push(Prisma.sql`(e.nearest IS NULL OR e.nearest > CURRENT_DATE + ${warnDays}::int)`);
 
+    // With a search term, sort the indexed matches ("+ 0" keeps the planner off a walk of the code index, which can
+    // read most of the catalogue when the matches sit far apart). Without one, the code index gives the page directly.
+    const codeKey = f.q ? Prisma.sql`(p.code + 0)` : Prisma.sql`p.code`;
     const order = {
-      code: Prisma.sql`p.code ASC`,
-      '-code': Prisma.sql`p.code DESC`,
+      code: Prisma.sql`${codeKey} ASC`,
+      '-code': Prisma.sql`${codeKey} DESC`,
       name: Prisma.sql`p."nameAr" ASC`,
       stock: Prisma.sql`s.on_hand ASC, p.code DESC`,
       '-stock': Prisma.sql`s.on_hand DESC, p.code DESC`,
       '-updated': Prisma.sql`p."updatedAt" DESC`,
     }[f.sort];
 
-    const rows = await this.prisma.$queryRaw<{ id: string; total: bigint; on_hand: number; reserved: number; nearest: Date | null }[]>`
-      SELECT p.id, COUNT(*) OVER() AS total, s.on_hand, s.reserved, e.nearest
-      FROM products p
+    // Stock and expiry are summed per product; when neither filters nor sorts, they are only computed for the page
+    // (not for every match), which keeps a search over 100,000 items fast.
+    const needsTotalsFirst = !!f.stock || !!f.expiry || f.sort === 'stock' || f.sort === '-stock';
+    // Page and total are two separate queries so each can use its own index (code order / trigram match).
+    const source = needsTotalsFirst
+      ? Prisma.sql`products p`
+      : Prisma.sql`(SELECT p.* FROM products p WHERE ${Prisma.join(where, ' AND ')} ORDER BY ${order} LIMIT ${f.pageSize} OFFSET ${(f.page - 1) * f.pageSize}) p`;
+    const totalQuery = needsTotalsFirst
+      ? Promise.resolve(null)
+      : this.prisma.$queryRaw<{ n: bigint }[]>`SELECT count(*) AS n FROM products p WHERE ${Prisma.join(where, ' AND ')}`;
+    const pageQuery = this.prisma.$queryRaw<{ id: string; total: bigint; on_hand: number; reserved: number; nearest: Date | null }[]>`
+      SELECT p.id, ${needsTotalsFirst ? Prisma.sql`COUNT(*) OVER()` : Prisma.sql`0::bigint`} AS total, s.on_hand, s.reserved, e.nearest
+      FROM ${source}
       LEFT JOIN LATERAL (
         SELECT COALESCE(SUM(b."onHand"), 0)::int AS on_hand, COALESCE(SUM(b."reserved"), 0)::int AS reserved
         FROM product_variants v
@@ -387,9 +401,11 @@ export class ProductsService {
         JOIN storage_locations l ON l.id = bb."locationId" AND l.condition = 'SELLABLE'
         WHERE v."productId" = p.id
       ) e ON true
-      WHERE ${Prisma.join(where, ' AND ')}
+      ${needsTotalsFirst ? Prisma.sql`WHERE ${Prisma.join(where, ' AND ')}` : Prisma.empty}
       ORDER BY ${order}
-      LIMIT ${f.pageSize} OFFSET ${(f.page - 1) * f.pageSize}`;
+      ${needsTotalsFirst ? Prisma.sql`LIMIT ${f.pageSize} OFFSET ${(f.page - 1) * f.pageSize}` : Prisma.empty}`;
+    const [rows, counted] = await Promise.all([pageQuery, totalQuery]);
+    const totalAll = counted ? Number(counted[0].n) : Number(rows[0]?.total ?? 0);
 
     const ids = rows.map((r) => r.id);
     const products = await this.prisma.product.findMany({ where: { id: { in: ids } }, include: productInclude });
@@ -399,7 +415,7 @@ export class ProductsService {
     const soon = new Date(today.getTime() + warnDays * 86_400_000);
 
     return {
-      total: Number(rows[0]?.total ?? 0),
+      total: totalAll,
       page: f.page,
       pageSize: f.pageSize,
       items: rows.map((r) => {

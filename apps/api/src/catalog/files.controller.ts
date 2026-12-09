@@ -144,12 +144,14 @@ export class ProductFilesController {
 
   /** Serves stored files to signed-in users only, with path-traversal protection. */
   @Get('files/*path')
-  async file(@Param('path') path: string | string[], @Res({ passthrough: true }) res: Response) {
+  async file(@CurrentUser() user: AuthUser, @Param('path') path: string | string[], @Res({ passthrough: true }) res: Response) {
     const rel = Array.isArray(path) ? path.join('/') : path;
-    if (!/^products\/[0-9a-f-]{36}\/[0-9a-f-]{36}\.(jpg|png|webp)$/.test(rel)) throw notFound('الملف');
+    if (!/^(products|expenses)\/[0-9a-f-]{36}\/[0-9a-f-]{36}\.(jpg|png|webp|pdf)$/.test(rel)) throw notFound('الملف');
+    // Expense receipts are financial documents: finance users only.
+    if (rel.startsWith('expenses/') && !user.permissions.has('finance.expenses.create')) throw notFound('الملف');
     const full = storagePath(rel);
     if (!existsSync(full)) throw notFound('الملف');
-    const type = rel.endsWith('.png') ? 'image/png' : rel.endsWith('.webp') ? 'image/webp' : 'image/jpeg';
+    const type = rel.endsWith('.png') ? 'image/png' : rel.endsWith('.webp') ? 'image/webp' : rel.endsWith('.pdf') ? 'application/pdf' : 'image/jpeg';
     res.setHeader('Cache-Control', 'private, max-age=86400, immutable');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     return new StreamableFile(createReadStream(full), { type });

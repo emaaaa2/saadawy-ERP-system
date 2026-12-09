@@ -25,12 +25,11 @@ function AuthShell({ children, wide }: { children: ReactNode; wide?: boolean }) 
           {t('language')}
         </Button>
       </div>
-      <div className="flex items-center gap-3">
-        <div className="grid size-11 place-items-center rounded-lg bg-olive text-xl font-bold text-beige dark:bg-gold dark:text-page">S</div>
-        <div>
-          <p className="text-xl font-semibold tracking-wide">SAADAWY</p>
-          <p className="text-xs text-taupe">ERP & POS</p>
-        </div>
+      {/* Website logo: olive on the light page, beige in dark mode (same as the store). */}
+      <div className="flex flex-col items-center gap-1">
+        <img src="/brand/logo-trimmed.svg" alt={t('appName')} className="h-28 w-auto dark:hidden" />
+        <img src="/brand/logo-trimmed-beige.svg" alt={t('appName')} className="hidden h-28 w-auto dark:block" />
+        <p className="text-xs tracking-wide text-taupe">ERP & POS</p>
       </div>
       <Card className={wide ? 'w-full max-w-2xl' : 'w-full max-w-sm'}>{children}</Card>
     </div>
@@ -74,7 +73,7 @@ export function LoginPage() {
           <Field label={t('auth.password')} htmlFor="password">
             <Input id="password" type="password" autoComplete="current-password" dir="ltr" value={password} onChange={(e) => setPassword(e.target.value)} required />
           </Field>
-          {error && <p className="rounded-md bg-red-50 p-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-300">{error}</p>}
+          {error && <p role="alert" className="rounded-md bg-red-50 p-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-300">{error}</p>}
           <Button type="submit" size="lg" disabled={login.isPending}>
             {t('auth.login')}
           </Button>
@@ -89,8 +88,8 @@ export function SetupPage() {
   const qc = useQueryClient();
   const { setMe } = useAuth();
   const [form, setForm] = useState({
-    companyNameAr: 'سعداوي',
-    companyNameEn: 'SAADAWY',
+    companyNameAr: 'Saadawy Store',
+    companyNameEn: 'Saadawy Store',
     branchCode: '01',
     branchNameAr: '',
     username: '',

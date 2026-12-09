@@ -17,6 +17,25 @@ import { ProductsPage } from './catalog/ProductsPage';
 import { TaxonomyPage } from './catalog/TaxonomyPage';
 import { InventoryPage } from './inventory/InventoryPage';
 import { StocktakeDetailPage, StocktakesPage } from './inventory/StocktakePages';
+import { CustomerDetailPage, CustomersPage } from './customers/CustomersPages';
+import { ExpensesPage } from './finance/ExpensesPage';
+import { CarriersPage } from './shipping/CarriersPage';
+import { AttendancePage } from './hr/AttendancePage';
+import { EmployeeDetailPage, EmployeesPage } from './hr/EmployeesPages';
+import { PayrollPage, PayrollRunPage } from './hr/PayrollPages';
+import { ReportPage, ReportsCenterPage } from './reports/ReportsPages';
+import { NotificationRulesPage, NotificationsPage } from './notifications/NotificationsPages';
+import { SettingsPage } from './settings/SettingsPage';
+import { SyncPage } from './sync/SyncPage';
+import { BackupPage } from './backup/BackupPage';
+import { OrderDetailPage, OrderFormPage, OrdersPage } from './shipping/OrdersPages';
+import { LedgerPage } from './finance/LedgerPage';
+import { TreasuryPage } from './finance/TreasuryPage';
+import { PurchaseDetailPage, PurchaseFormPage, PurchasesPage } from './purchasing/PurchasesPages';
+import { SupplierDetailPage, SuppliersPage } from './purchasing/SuppliersPages';
+import { InvoiceDetailPage, InvoicesPage } from './pos/InvoicesPages';
+import { PosPage } from './pos/PosPage';
+import { ShiftsPage } from './pos/ShiftsPage';
 import { usePrefs } from './prefs';
 
 function Splash({ text }: { text: string }) {
@@ -61,6 +80,37 @@ function Gate() {
         <Route path="inventory" element={<RequirePermission permission="inventory.view"><InventoryPage /></RequirePermission>} />
         <Route path="stocktakes" element={<RequirePermission permission="stocktake.count"><StocktakesPage /></RequirePermission>} />
         <Route path="stocktakes/:id" element={<RequirePermission permission="stocktake.count"><StocktakeDetailPage /></RequirePermission>} />
+        <Route path="pos" element={<RequirePermission permission="sales.invoice.create"><PosPage /></RequirePermission>} />
+        <Route path="invoices" element={<RequirePermission permission="sales.invoice.view"><InvoicesPage /></RequirePermission>} />
+        <Route path="invoices/:id" element={<RequirePermission permission="sales.invoice.view"><InvoiceDetailPage /></RequirePermission>} />
+        <Route path="shifts" element={<RequirePermission permission="shifts.manage"><ShiftsPage /></RequirePermission>} />
+        <Route path="suppliers" element={<RequirePermission permission="purchases.manage"><SuppliersPage /></RequirePermission>} />
+        <Route path="suppliers/:id" element={<RequirePermission permission="purchases.manage"><SupplierDetailPage /></RequirePermission>} />
+        <Route path="purchases" element={<RequirePermission permission="purchases.manage"><PurchasesPage /></RequirePermission>} />
+        <Route path="purchases/new" element={<RequirePermission permission="purchases.manage"><PurchaseFormPage /></RequirePermission>} />
+        <Route path="purchases/:id" element={<RequirePermission permission="purchases.manage"><PurchaseDetailPage /></RequirePermission>} />
+        <Route path="purchases/:id/edit" element={<RequirePermission permission="purchases.manage"><PurchaseFormPage /></RequirePermission>} />
+        <Route path="cash" element={<RequirePermission permission="finance.accounts.manage"><TreasuryPage /></RequirePermission>} />
+        <Route path="expenses" element={<RequirePermission permission="finance.expenses.create"><ExpensesPage /></RequirePermission>} />
+        <Route path="ledger" element={<RequirePermission permission="finance.ledger.view"><LedgerPage /></RequirePermission>} />
+        <Route path="customers" element={<RequirePermission permission="customers.manage"><CustomersPage /></RequirePermission>} />
+        <Route path="customers/:id" element={<RequirePermission permission="customers.manage"><CustomerDetailPage /></RequirePermission>} />
+        <Route path="orders" element={<RequirePermission permission="shipping.manage"><OrdersPage /></RequirePermission>} />
+        <Route path="orders/new" element={<RequirePermission permission="shipping.manage"><OrderFormPage /></RequirePermission>} />
+        <Route path="orders/:id" element={<RequirePermission permission="shipping.manage"><OrderDetailPage /></RequirePermission>} />
+        <Route path="carriers" element={<RequirePermission permission="shipping.manage"><CarriersPage /></RequirePermission>} />
+        <Route path="reports" element={<RequirePermission permission="reports.view"><ReportsCenterPage /></RequirePermission>} />
+        <Route path="reports/:key" element={<RequirePermission permission="reports.view"><ReportPage /></RequirePermission>} />
+        <Route path="employees" element={<RequirePermission permission="hr.employees.manage"><EmployeesPage /></RequirePermission>} />
+        <Route path="employees/:id" element={<RequirePermission permission="hr.employees.manage"><EmployeeDetailPage /></RequirePermission>} />
+        <Route path="attendance" element={<RequirePermission permission="hr.employees.manage"><AttendancePage /></RequirePermission>} />
+        <Route path="payroll" element={<RequirePermission permission="hr.payroll.manage"><PayrollPage /></RequirePermission>} />
+        <Route path="payroll/runs/:id" element={<RequirePermission permission="hr.payroll.manage"><PayrollRunPage /></RequirePermission>} />
+        <Route path="settings" element={<RequirePermission permission="settings.manage"><SettingsPage /></RequirePermission>} />
+        <Route path="notifications" element={<NotificationsPage />} />
+        <Route path="sync" element={<RequirePermission permission="sync.manage"><SyncPage /></RequirePermission>} />
+        <Route path="backups" element={<RequirePermission permission="backup.manage"><BackupPage /></RequirePermission>} />
+        <Route path="notifications/rules" element={<RequirePermission permission="settings.manage"><NotificationRulesPage /></RequirePermission>} />
         <Route path="sessions" element={<MySessionsPage />} />
         <Route path="change-password" element={<ChangePasswordPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />

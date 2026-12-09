@@ -31,6 +31,7 @@
     "tailwind-merge": "^3.7.2"
   },
   "devDependencies": {
+    "@playwright/test": "1.57",
     "@tailwindcss/vite": "^4.1.0",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",

@@ -5,6 +5,16 @@ import {
   KeyRound,
   Barcode,
   Boxes,
+  Landmark,
+  Wallet,
+  PackageCheck,
+  Contact,
+  BookOpen,
+  ShoppingCart,
+  FileText,
+  Clock,
+  Truck,
+  ReceiptText,
   ClipboardCheck,
   FolderTree,
   LayoutDashboard,
@@ -19,6 +29,14 @@ import {
   ShieldCheck,
   Sun,
   Users,
+  IdCard,
+  CalendarCheck,
+  Banknote,
+  BarChart3,
+  Settings,
+  Bell,
+  RefreshCw,
+  DatabaseBackup,
 } from 'lucide-react';
 import { useEffect, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -27,6 +45,7 @@ import { api, type HealthResponse } from '@/api';
 import { useAuth } from '@/auth/auth';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
+import { NotificationBell } from '@/notifications/NotificationsPages';
 import { usePrefs } from '@/prefs';
 
 export function useHealth() {
@@ -81,7 +100,20 @@ export function Layout() {
     return () => window.removeEventListener('keydown', onKey);
   }, [prefs]);
 
-  const main: NavItem[] = [{ to: '/', label: t('nav.home'), icon: <LayoutDashboard /> }];
+  const main: NavItem[] = [
+    { to: '/', label: t('nav.home'), icon: <LayoutDashboard /> },
+    { to: '/reports', label: t('nav.reports'), icon: <BarChart3 />, permission: 'reports.view' },
+  ].filter((i) => !i.permission || can(i.permission));
+  const sales: NavItem[] = [
+    { to: '/pos', label: t('nav.pos'), icon: <ShoppingCart />, permission: 'sales.invoice.create' },
+    { to: '/invoices', label: t('nav.invoices'), icon: <FileText />, permission: 'sales.invoice.view' },
+    { to: '/shifts', label: t('nav.shifts'), icon: <Clock />, permission: 'shifts.manage' },
+  ].filter((i) => !i.permission || can(i.permission));
+  const shipping: NavItem[] = [
+    { to: '/orders', label: t('nav.orders'), icon: <PackageCheck />, permission: 'shipping.manage' },
+    { to: '/customers', label: t('nav.customers'), icon: <Contact />, permission: 'customers.manage' },
+    { to: '/carriers', label: t('nav.carriers'), icon: <Truck />, permission: 'shipping.manage' },
+  ].filter((i) => !i.permission || can(i.permission));
   const catalog: NavItem[] = [
     { to: '/products', label: t('nav.products'), icon: <Package />, permission: 'products.view' },
     { to: '/taxonomy', label: t('nav.taxonomy'), icon: <FolderTree />, permission: 'products.view' },
@@ -89,10 +121,27 @@ export function Layout() {
     { to: '/inventory', label: t('nav.inventory'), icon: <Boxes />, permission: 'inventory.view' },
     { to: '/stocktakes', label: t('nav.stocktake'), icon: <ClipboardCheck />, permission: 'stocktake.count' },
   ].filter((i) => !i.permission || can(i.permission));
+  const purchasing: NavItem[] = [
+    { to: '/suppliers', label: t('nav.suppliers'), icon: <Truck />, permission: 'purchases.manage' },
+    { to: '/purchases', label: t('nav.purchases'), icon: <ReceiptText />, permission: 'purchases.manage' },
+  ].filter((i) => !i.permission || can(i.permission));
+  const finance: NavItem[] = [
+    { to: '/cash', label: t('nav.cash'), icon: <Landmark />, permission: 'finance.accounts.manage' },
+    { to: '/expenses', label: t('nav.expenses'), icon: <Wallet />, permission: 'finance.expenses.create' },
+    { to: '/ledger', label: t('nav.ledger'), icon: <BookOpen />, permission: 'finance.ledger.view' },
+  ].filter((i) => !i.permission || can(i.permission));
+  const hr: NavItem[] = [
+    { to: '/employees', label: t('nav.employees'), icon: <IdCard />, permission: 'hr.employees.manage' },
+    { to: '/attendance', label: t('nav.attendance'), icon: <CalendarCheck />, permission: 'hr.employees.manage' },
+    { to: '/payroll', label: t('nav.payroll'), icon: <Banknote />, permission: 'hr.payroll.manage' },
+  ].filter((i) => !i.permission || can(i.permission));
   const admin: NavItem[] = [
     { to: '/users', label: t('nav.users'), icon: <Users />, permission: 'users.manage' },
     { to: '/roles', label: t('nav.roles'), icon: <ShieldCheck />, permission: 'users.manage' },
     { to: '/audit', label: t('nav.audit'), icon: <ScrollText />, permission: 'audit.view' },
+    { to: '/sync', label: t('nav.sync'), icon: <RefreshCw />, permission: 'sync.manage' },
+    { to: '/backups', label: t('nav.backups'), icon: <DatabaseBackup />, permission: 'backup.manage' },
+    { to: '/settings', label: t('nav.settings'), icon: <Settings />, permission: 'settings.manage' },
   ].filter((i) => !i.permission || can(i.permission));
 
   const renderItem = (item: NavItem) => (
@@ -124,17 +173,56 @@ export function Layout() {
           collapsed ? 'w-16' : 'w-60',
         )}
       >
-        <div className={cn('flex h-14 items-center gap-3 border-b border-white/10 px-4', collapsed && 'justify-center px-0')}>
-          <div className="grid size-8 shrink-0 place-items-center rounded-md bg-gold font-bold text-white">S</div>
-          {!collapsed && <span className="truncate font-semibold tracking-wide">SAADAWY</span>}
+        {/* Brand: same logo files as the Saadawy Store website (beige on the dark sidebar). */}
+        <div className={cn('flex items-center justify-center border-b border-white/10', collapsed ? 'h-14 px-0' : 'h-24 px-4')}>
+          {collapsed ? (
+            <img src="/brand/logo-icon-beige.svg" alt={t('appName')} className="size-9" />
+          ) : (
+            <img src="/brand/logo-trimmed-beige.svg" alt={t('appName')} className="h-16 w-auto" />
+          )}
         </div>
         <nav className="flex flex-1 flex-col gap-1 overflow-y-auto p-2">
           {main.map(renderItem)}
+          {sales.length > 0 && (
+            <>
+              {!collapsed && <p className="mt-4 px-3 pb-1 text-[11px] font-medium uppercase tracking-wider text-beige/50">{t('nav.sales')}</p>}
+              {collapsed && <div className="my-2 border-t border-white/10" />}
+              {sales.map(renderItem)}
+            </>
+          )}
+          {shipping.length > 0 && (
+            <>
+              {!collapsed && <p className="mt-4 px-3 pb-1 text-[11px] font-medium uppercase tracking-wider text-beige/50">{t('nav.shipping')}</p>}
+              {collapsed && <div className="my-2 border-t border-white/10" />}
+              {shipping.map(renderItem)}
+            </>
+          )}
           {catalog.length > 0 && (
             <>
               {!collapsed && <p className="mt-4 px-3 pb-1 text-[11px] font-medium uppercase tracking-wider text-beige/50">{t('nav.catalog')}</p>}
               {collapsed && <div className="my-2 border-t border-white/10" />}
               {catalog.map(renderItem)}
+            </>
+          )}
+          {purchasing.length > 0 && (
+            <>
+              {!collapsed && <p className="mt-4 px-3 pb-1 text-[11px] font-medium uppercase tracking-wider text-beige/50">{t('nav.purchasing')}</p>}
+              {collapsed && <div className="my-2 border-t border-white/10" />}
+              {purchasing.map(renderItem)}
+            </>
+          )}
+          {finance.length > 0 && (
+            <>
+              {!collapsed && <p className="mt-4 px-3 pb-1 text-[11px] font-medium uppercase tracking-wider text-beige/50">{t('nav.finance')}</p>}
+              {collapsed && <div className="my-2 border-t border-white/10" />}
+              {finance.map(renderItem)}
+            </>
+          )}
+          {hr.length > 0 && (
+            <>
+              {!collapsed && <p className="mt-4 px-3 pb-1 text-[11px] font-medium uppercase tracking-wider text-beige/50">{t('nav.hr')}</p>}
+              {collapsed && <div className="my-2 border-t border-white/10" />}
+              {hr.map(renderItem)}
             </>
           )}
           {admin.length > 0 && (
@@ -159,6 +247,7 @@ export function Layout() {
           <div className="min-w-0 truncate text-sm text-stone-500">{me?.branches.map((b) => b.nameAr).join('، ')}</div>
           <div className="flex items-center gap-2">
             <ConnectionPill />
+            <NotificationBell />
             <Button variant="ghost" size="icon" onClick={prefs.toggleTheme} title={prefs.theme === 'dark' ? t('themeLight') : t('themeDark')}>
               {prefs.theme === 'dark' ? <Sun /> : <Moon />}
             </Button>
@@ -182,6 +271,7 @@ export function Layout() {
                   </div>
                   <DropdownMenu.Separator className="my-1 h-px bg-stone-200" />
                   {[
+                    { label: t('nav.notifications'), icon: <Bell />, onSelect: () => navigate('/notifications') },
                     { label: t('nav.mySessions'), icon: <MonitorSmartphone />, onSelect: () => navigate('/sessions') },
                     { label: t('nav.changePassword'), icon: <KeyRound />, onSelect: () => navigate('/change-password') },
                     { label: t('nav.logout'), icon: <LogOut />, onSelect: () => void logout() },
