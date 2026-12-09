@@ -15,6 +15,13 @@ export class UsersController {
     return this.users.list(q ? z.string().max(50).parse(q) : undefined);
   }
 
+  // Before ':id' so "employee-options" is not taken for an id.
+  @Get('employee-options')
+  @RequirePermission('users.manage')
+  employeeOptions() {
+    return this.users.employeeOptions();
+  }
+
   @Get(':id')
   @RequirePermission('users.manage')
   get(@Param('id') id: string) {

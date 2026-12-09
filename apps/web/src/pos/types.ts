@@ -77,6 +77,7 @@ export interface Invoice {
   printCount: number;
   notes: string | null;
   createdByName: string | null;
+  salespersonName?: string | null;
   discountApprovedByName: string | null;
   cancelReason: string | null;
   device: { code: string; name: string } | null;

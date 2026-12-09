@@ -1,5 +1,5 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Ban, Banknote, CheckCircle2, PackageCheck, Pencil, Plus, Undo2, X } from 'lucide-react';
+import { Ban, Banknote, CheckCircle2, PackageCheck, Pencil, Plus, Printer, Undo2, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
@@ -9,6 +9,7 @@ import { errorToast, useAuth } from '@/auth/auth';
 import { ProductPicker, type Picked } from '@/catalog/ProductPicker';
 import { nameOf, variantLabel, type Page } from '@/catalog/types';
 import { PageHeader } from '@/components/Layout';
+import { PrintArea, useCompany } from '@/components/PrintArea';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Badge, Card, CardContent, CardHeader, CardTitle, Field, Input, Select, Table, Td, Th, Tr } from '@/components/ui/primitives';
@@ -402,6 +403,7 @@ export function PurchaseDetailPage() {
 
   return (
     <div className="mx-auto grid max-w-7xl gap-4">
+      <PurchasePrint p={p} />
       <PageHeader
         title={`${t('purchases.number')} ${p.number}`}
         subtitle={`${p.supplier.name}${p.supplierInvoiceNo ? ` · ${t('purchases.supplierInvoiceNo')}: ${p.supplierInvoiceNo}` : ''}`}
@@ -440,6 +442,10 @@ export function PurchaseDetailPage() {
                 {t('purchases.return')}
               </Button>
             )}
+            <Button variant="outline" onClick={() => window.print()}>
+              <Printer />
+              {t('purchases.print')}
+            </Button>
             {['DRAFT', 'ORDERED'].includes(p.status) && Number(p.receivedTotal) === 0 && Number(p.paidTotal) === 0 && (
               <Button variant="ghost" className="text-red-700" onClick={() => setDialog('cancel')}>
                 <Ban />
@@ -773,5 +779,103 @@ function ReturnDialog({ purchase, onClose, onDone }: { purchase: Purchase; onClo
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** A4 copy of a purchase invoice: for the supplier file and the goods receiver's signature. */
+function PurchasePrint({ p }: { p: Purchase }) {
+  const { t, i18n } = useTranslation();
+  const locale = i18n.language as Locale;
+  const company = useCompany().data;
+  const money = (v: string) => formatMoney(v, locale);
+  return (
+    <PrintArea size="A4" margin="12mm">
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', borderBottom: '2px solid #000', paddingBottom: 6, marginBottom: 8 }}>
+        <div>
+          <div style={{ fontSize: 16, fontWeight: 700 }}>{company?.nameAr ?? ''}</div>
+          <div>{[company?.address, company?.phone].filter(Boolean).join(' · ')}</div>
+          {company?.taxNumber ? <div>{company.taxNumber}</div> : null}
+        </div>
+        <div style={{ textAlign: 'end' }}>
+          <div style={{ fontSize: 16, fontWeight: 700 }}>{t('purchases.printTitle')}</div>
+          <div dir="ltr">{p.number}</div>
+          <div>{t(`purchases.${p.status}`)}</div>
+        </div>
+      </div>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4, marginBottom: 8 }}>
+        <div>
+          <b>{t('purchases.supplier')}:</b> {p.supplier.name}
+        </div>
+        <div>
+          <b>{t('purchases.supplierInvoiceNo')}:</b> {p.supplierInvoiceNo ?? '—'}
+        </div>
+        <div>
+          <b>{t('purchases.date')}:</b> {formatDate(p.purchaseDate, locale)}
+        </div>
+        <div>
+          <b>{t('purchases.dueDate')}:</b> {p.dueDate ? formatDate(p.dueDate, locale) : '—'}
+        </div>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>{t('purchases.items')}</th>
+            <th className="num">{t('purchases.qty')}</th>
+            <th className="num">{t('purchases.received')}</th>
+            <th className="num">{t('purchases.unitCostShort')}</th>
+            <th className="num">{t('purchases.lineDiscount')}</th>
+            <th className="num">{t('purchases.lineTotal')}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {(p.items ?? []).map((i) => {
+            const gross = Number(i.unitCost) * i.quantity - Number(i.discount);
+            return (
+              <tr key={i.id}>
+                <td>{i.lineNo}</td>
+                <td>
+                  {i.variant.product.code} — {nameOf(i.variant.product, locale)}
+                  {i.variant.isDefault ? '' : ` — ${i.variant.nameAr ?? ''}`}
+                  {i.batchNumber ? ` · ${i.batchNumber}` : ''}
+                  {i.expiryDate ? ` · ${formatDate(i.expiryDate, locale)}` : ''}
+                </td>
+                <td className="num">{i.quantity}</td>
+                <td className="num">{i.receivedQty}</td>
+                <td className="num">{money(i.unitCost)}</td>
+                <td className="num">{Number(i.discount) ? money(i.discount) : '—'}</td>
+                <td className="num">{money(gross.toFixed(2))}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      <div style={{ marginTop: 8, marginInlineStart: 'auto', width: '45%' }}>
+        {(
+          [
+            [t('purchases.subtotal'), p.subtotal],
+            [t('purchases.discountsTotal'), p.discountTotal],
+            [t('purchases.extraCosts'), p.extraCosts],
+            [t('purchases.grandTotal'), p.grandTotal],
+            [t('purchases.receivedTotal'), p.receivedTotal],
+            [t('purchases.paidTotal'), p.paidTotal],
+            [t('purchases.remaining'), p.remaining],
+          ] as const
+        ).map(([k, v], n) => (
+          <div key={k} style={{ display: 'flex', justifyContent: 'space-between', fontWeight: n === 3 || n === 6 ? 700 : 400, borderTop: n === 3 ? '1px solid #000' : undefined }}>
+            <span>{k}</span>
+            <span className="num">{money(v)}</span>
+          </div>
+        ))}
+      </div>
+      {p.notes ? <p style={{ marginTop: 8 }}>{p.notes}</p> : null}
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 40, marginTop: 40 }}>
+        <div style={{ borderTop: '1px solid #000', paddingTop: 2 }}>{t('purchases.signReceiver')}</div>
+        <div style={{ borderTop: '1px solid #000', paddingTop: 2 }}>{t('purchases.signAccountant')}</div>
+      </div>
+      <div style={{ marginTop: 12, fontSize: 9, color: '#555' }}>
+        {t('purchases.printedAt')} {formatDateTime(new Date().toISOString(), locale)}
+      </div>
+    </PrintArea>
   );
 }

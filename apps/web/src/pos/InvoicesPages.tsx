@@ -158,7 +158,7 @@ export function InvoiceDetailPage() {
     <div className="mx-auto grid max-w-7xl gap-4">
       <PageHeader
         title={`${t('invoices.number')} ${inv.number}`}
-        subtitle={`${formatDateTime(inv.postedAt, locale)} · ${inv.createdByName ?? ''} · ${inv.device?.code ?? ''} · ${inv.shift?.number ?? ''}`}
+        subtitle={`${formatDateTime(inv.postedAt, locale)} · ${inv.createdByName ?? ''} · ${inv.device?.code ?? ''} · ${inv.shift?.number ?? ''}${inv.salespersonName ? ` · ${t('pos.salesperson')}: ${inv.salespersonName}` : ''}`}
         actions={
           <div className="flex flex-wrap gap-2">
             <Badge tone={inv.status === 'POSTED' ? 'success' : 'danger'} className="self-center text-sm">

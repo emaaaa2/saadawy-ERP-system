@@ -102,6 +102,8 @@ export interface UserRow {
   roles: { id: string; key: string; nameAr: string; nameEn: string }[];
   branches: { id: string; code: string; nameAr: string }[];
   permissionOverrides: { key: string; granted: boolean }[];
+  /** The employee this login belongs to (sales commission). */
+  employee: { id: string; code: number; name: string; status: string } | null;
 }
 
 export interface RoleRow {

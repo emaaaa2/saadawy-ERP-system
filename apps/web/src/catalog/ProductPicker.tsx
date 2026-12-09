@@ -49,15 +49,30 @@ export function ProductPicker({ onPick, autoFocus, placeholder, inputId, large }
   const onEnter = async () => {
     const value = q.trim();
     if (!value) return;
+    // Take the code and empty the field at once: a fast scanner may already be typing the next code, and a lookup
+    // that answers later must never wipe it (or cut it in half).
+    const list = debounced === value ? (results.data?.items ?? []) : [];
+    setQ('');
+    setDebounced('');
+    setOpen(false);
+    setError(null);
     try {
       const r = await api.get<{ product: Product; variant: Variant }>(`/products/lookup?barcode=${encodeURIComponent(value)}`);
-      pick(r);
+      onPick(r);
     } catch (e) {
-      const list = results.data?.items ?? [];
       const single = list.length === 1 && list[0]!.variants.filter((v) => v.status === 'ACTIVE');
-      if (single && single.length === 1) pick({ product: list[0]!, variant: single[0]! });
-      else setError(e instanceof ApiError && e.status === 404 ? t('catalog.notFound', { q: value }) : t('common.error'));
+      if (single && single.length === 1) onPick({ product: list[0]!, variant: single[0]! });
+      else {
+        // Not a barcode: give the text back for a name search (unless something new was typed meanwhile).
+        if (!inputRef.current?.value) {
+          setQ(value);
+          setDebounced(value);
+          setOpen(true);
+        }
+        setError(e instanceof ApiError && e.status === 404 ? t('catalog.notFound', { q: value }) : t('common.error'));
+      }
     }
+    inputRef.current?.focus();
   };
 
   return (

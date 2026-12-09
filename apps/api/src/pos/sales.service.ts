@@ -204,6 +204,13 @@ export class SalesService {
     const shift = await requireOpenShift(tx, device.id);
     if (!user.permissions.has('sales.invoice.create')) throw new AppError('FORBIDDEN', 'ليس لديك صلاحية البيع', HttpStatus.FORBIDDEN);
 
+    // The salesperson credited with the sale (commission): an active employee of this till's branch.
+    if (input.salespersonId) {
+      const sp = await tx.employee.findUnique({ where: { id: input.salespersonId }, select: { status: true, branchId: true } });
+      if (!sp || sp.status !== 'ACTIVE' || sp.branchId !== device.branchId) {
+        throw new AppError('SALESPERSON_INVALID', 'البائع لازم يكون موظف شغال في نفس الفرع', HttpStatus.UNPROCESSABLE_ENTITY, { fields: { salespersonId: 'البائع لازم يكون موظف شغال في نفس الفرع' } });
+      }
+    }
     const priced = await this.priceLines(tx, input.lines);
     const calc = computeInvoice(
       priced.map((p, n) => ({ key: String(n), quantity: p.input.quantity, unitPrice: p.unitPrice.toString(), discount: (p.input.discount ?? null) as DiscountInput })),
@@ -361,6 +368,12 @@ export class SalesService {
     return invoiceId;
   }
 
+  /** Who can be chosen as salesperson at this till: active employees of its branch (names only, no pay data). */
+  async salespeople(user: AuthUser, deviceId: string | undefined) {
+    const device = await requireDevice(this.prisma, user, deviceId);
+    return this.prisma.employee.findMany({ where: { branchId: device.branchId, status: 'ACTIVE' }, orderBy: { name: 'asc' }, select: { id: true, code: true, name: true } });
+  }
+
   /** Idempotent: the same Idempotency-Key always returns the same invoice and never sells twice (R10). */
   async create(user: AuthUser, ctx: AuditContext, deviceId: string | undefined, idempotencyKey: string, input: z.infer<typeof saleSchema>) {
     const existing = await this.prisma.salesInvoice.findUnique({ where: { idempotencyKey } });
@@ -466,9 +479,11 @@ export class SalesService {
     const users = new Map((await this.prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, displayName: true } })).map((u) => [u.id, u.displayName]));
     const returnedByItem = new Map<string, Prisma.Decimal>();
     for (const r of inv.returns) for (const ri of r.items) returnedByItem.set(ri.salesItemId, (returnedByItem.get(ri.salesItemId) ?? D(0)).plus(ri.refundAmount));
+    const salesperson = inv.salespersonId ? await this.prisma.employee.findUnique({ where: { id: inv.salespersonId }, select: { name: true } }) : null;
     return {
       ...inv,
       createdByName: users.get(inv.createdById) ?? null,
+      salespersonName: salesperson?.name ?? null,
       discountApprovedByName: inv.discountApprovedById ? users.get(inv.discountApprovedById) ?? null : null,
       items: inv.items.map((i) => ({
         ...i,

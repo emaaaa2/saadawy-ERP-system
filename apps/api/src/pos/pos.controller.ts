@@ -32,6 +32,12 @@ export class PosController {
     return this.sales.paymentMethods();
   }
 
+  @Get('pos/salespeople')
+  @RequirePermission('sales.invoice.create')
+  salespeople(@CurrentUser() user: AuthUser, @Req() req: AppRequest) {
+    return this.sales.salespeople(user, req.header(DEVICE_HEADER));
+  }
+
   @Post('pos/invoices')
   @RequirePermission('sales.invoice.create')
   async sell(@CurrentUser() user: AuthUser, @Body() body: unknown, @Req() req: AppRequest, @Res({ passthrough: true }) res: Response) {

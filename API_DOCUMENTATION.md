@@ -336,6 +336,16 @@ X-CSRF-Token: …
   - `PATCH orders?order_number=eq.… {status}`.
 - **الإعداد:** `sync.website = {enabled, pushStock, pushPrices, pullOrders, pushOrderStatus}`. البيئة: `WEBSITE_SUPABASE_URL`، و`WEBSITE_SUPABASE_SERVICE_ROLE_KEY`، و`WEBSITE_ADAPTER=supabase|fake` (`fake` للتجربة بس ومرفوض في التشغيل الفعلي).
 
+## 17. نواقص الشغل اليومي (2026-12-09)
+| Method | Path | ملاحظات |
+|---|---|---|
+| POST / PATCH | `/users`، `/users/:id` | `employeeId` (uuid أو `null` لإلغاء الربط). `EMPLOYEE_LINKED` 409 لو الموظف مربوط بحساب تاني، و`VALIDATION_FAILED` 422 لو الموظف خدمته انتهت. الرد فيه `employee: {id, code, name, status} \| null` |
+| GET | `/users/employee-options` | `users.manage`: الموظفين اللي خدمتهم ما انتهتش `{id, code, name, jobTitle, branch, linkedUser}`، من غير مرتبات |
+| GET | `/pos/salespeople` | `sales.invoice.create` + `X-Device-Id`: الموظفين الشغالين في فرع الجهاز `{id, code, name}` |
+| POST | `/pos/invoices` | `salespersonId` اختياري، ولازم يبقى موظف شغال في فرع الجهاز وإلا `SALESPERSON_INVALID` 422. من غيره، البائع بيبقى الموظف المربوط بالمستخدم |
+| GET | `/invoices/:id` | فيه `salespersonName` |
+| PATCH | `/devices/:id` | `{name?, status?}` (`settings.manage`). `SHIFT_OPEN` 409 لو الجهاز بيتوقف وعليه وردية مفتوحة |
+
 ## 16. المرحلة 19 — التشغيل في المحل
 - بيئة جديدة:
   - `HOST`: السيرفر بيسمع على `127.0.0.1` في المحل، وCaddy بس هو اللي بيكلم الشبكة على HTTPS.

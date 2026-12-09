@@ -8,11 +8,13 @@ import { api } from '@/api';
 import { errorToast, ME_KEY, useAuth } from '@/auth/auth';
 import { PageHeader, StatusDot, useHealth } from '@/components/Layout';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle, Checkbox, Field, Input, Select, Table, Td, Th, Tr } from '@/components/ui/primitives';
+import { ConfirmDialog, Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Badge, Card, CardContent, CardDescription, CardHeader, CardTitle, Checkbox, Field, Input, Select, Table, Td, Th, Tr } from '@/components/ui/primitives';
 import { ListState } from '@/components/ui/states';
 import { RulesDialog } from '@/hr/PayrollPages';
-import type { ReceiptSettings } from '@/pos/types';
+import type { Device, ReceiptSettings } from '@/pos/types';
+import { formatMoney } from '@/lib/format';
+import type { Locale } from '@/i18n';
 import { cn } from '@/lib/utils';
 
 interface Company {
@@ -284,7 +286,152 @@ function PosTab({ values }: { values: Values }) {
         </fieldset>
       </Section>
       <LinkCard text={t('settings.discountsHint')} to="/roles" label={t('settings.openRoles')} show={can('users.manage')} />
+      <DevicesCard />
     </>
+  );
+}
+
+/** Cashier devices: rename, stop / start, add — without going to the till itself. */
+function DevicesCard() {
+  const { t, i18n } = useTranslation();
+  const locale = i18n.language as Locale;
+  const { can } = useAuth();
+  const qc = useQueryClient();
+  const edit = can('settings.manage');
+  const devices = useQuery({ queryKey: ['devices'], queryFn: ({ signal }) => api.get<Device[]>('/devices', signal) });
+  const [renaming, setRenaming] = useState<Device | null>(null);
+  const [stopping, setStopping] = useState<Device | null>(null);
+  const [adding, setAdding] = useState(false);
+  const done = () => {
+    toast.success(t('settings.deviceSaved'));
+    void qc.invalidateQueries({ queryKey: ['devices'] });
+  };
+  const setStatus = useMutation({
+    mutationFn: (v: { id: string; status: 'ACTIVE' | 'INACTIVE' }) => api.patch(`/devices/${v.id}`, { status: v.status }),
+    onSuccess: () => (done(), setStopping(null)),
+    onError: (e) => errorToast(e, t('common.error')),
+  });
+  return (
+    <Card>
+      <CardHeader className="flex-row flex-wrap items-start justify-between gap-2">
+        <div>
+          <CardTitle className="text-base">{t('settings.devices')}</CardTitle>
+          <CardDescription>{t('settings.devicesHint')}</CardDescription>
+        </div>
+        {edit && (
+          <Button size="sm" variant="outline" onClick={() => setAdding(true)}>
+            {t('settings.deviceAdd')}
+          </Button>
+        )}
+      </CardHeader>
+      <CardContent>
+        <ListState query={devices} empty={!devices.data?.length} emptyHint={t('settings.noDevices')}>
+          <Table>
+            <thead>
+              <Tr>
+                <Th>{t('settings.deviceCode')}</Th>
+                <Th>{t('settings.deviceName')}</Th>
+                <Th>{t('settings.deviceBranch')}</Th>
+                <Th>{t('settings.deviceStatus')}</Th>
+                <Th>{t('settings.deviceShift')}</Th>
+                <Th className="text-end">{t('settings.deviceCash')}</Th>
+                {edit && <Th />}
+              </Tr>
+            </thead>
+            <tbody>
+              {devices.data?.map((d) => (
+                <Tr key={d.id}>
+                  <Td dir="ltr" className="text-start font-medium">{d.code}</Td>
+                  <Td>{d.name}</Td>
+                  <Td>{d.branch.nameAr}</Td>
+                  <Td>
+                    <Badge tone={d.status === 'ACTIVE' ? 'success' : 'muted'}>{d.status === 'ACTIVE' ? t('settings.deviceActive') : t('settings.deviceInactive')}</Badge>
+                  </Td>
+                  <Td dir="ltr" className="text-start">{d.openShift ? d.openShift.number : <span className="text-stone-500">{t('settings.deviceNoShift')}</span>}</Td>
+                  <Td className="text-end tabular-nums">{d.cashAccount ? formatMoney(d.cashAccount.balance, locale) : '—'}</Td>
+                  {edit && (
+                    <Td className="whitespace-nowrap text-end">
+                      <Button size="sm" variant="ghost" onClick={() => setRenaming(d)}>
+                        {t('settings.deviceRename')}
+                      </Button>
+                      {d.status === 'ACTIVE' ? (
+                        <Button size="sm" variant="ghost" disabled={!!d.openShift} title={d.openShift ? t('settings.deviceStopBlocked') : undefined} onClick={() => setStopping(d)}>
+                          {t('settings.deviceStop')}
+                        </Button>
+                      ) : (
+                        <Button size="sm" variant="ghost" disabled={setStatus.isPending} onClick={() => setStatus.mutate({ id: d.id, status: 'ACTIVE' })}>
+                          {t('settings.deviceStart')}
+                        </Button>
+                      )}
+                    </Td>
+                  )}
+                </Tr>
+              ))}
+            </tbody>
+          </Table>
+        </ListState>
+      </CardContent>
+      {renaming && <DeviceDialog device={renaming} onClose={() => setRenaming(null)} onSaved={done} />}
+      {adding && <DeviceDialog onClose={() => setAdding(false)} onSaved={done} />}
+      <ConfirmDialog
+        open={!!stopping}
+        onOpenChange={(o) => !o && setStopping(null)}
+        title={t('settings.deviceStop')}
+        description={t('settings.deviceStopConfirm', { name: stopping ? `${stopping.code} — ${stopping.name}` : '' })}
+        confirmLabel={t('settings.deviceStop')}
+        cancelLabel={t('common.cancel')}
+        destructive
+        pending={setStatus.isPending}
+        onConfirm={() => stopping && setStatus.mutate({ id: stopping.id, status: 'INACTIVE' })}
+      />
+    </Card>
+  );
+}
+
+function DeviceDialog({ device, onClose, onSaved }: { device?: Device; onClose: () => void; onSaved: () => void }) {
+  const { t } = useTranslation();
+  const [code, setCode] = useState(device?.code ?? '');
+  const [name, setName] = useState(device?.name ?? '');
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const save = useMutation({
+    mutationFn: () => (device ? api.patch(`/devices/${device.id}`, { name }) : api.post('/devices', { code, name })),
+    onSuccess: () => (onSaved(), onClose()),
+    onError: (e) => setErrors(errorToast(e, t('common.error'))),
+  });
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="max-w-md">
+        <DialogHeader>
+          <DialogTitle>{device ? `${t('settings.deviceRename')} — ${device.code}` : t('settings.deviceAdd')}</DialogTitle>
+        </DialogHeader>
+        <form
+          className="grid gap-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            setErrors({});
+            save.mutate();
+          }}
+        >
+          {!device && (
+            <Field label={t('pos.deviceCode')} error={errors.code}>
+              <Input dir="ltr" value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} required autoFocus />
+            </Field>
+          )}
+          <Field label={t('pos.deviceName')} error={errors.name}>
+            <Input value={name} onChange={(e) => setName(e.target.value)} required autoFocus={!!device} />
+          </Field>
+          {!device && <p className="text-xs text-stone-500">{t('settings.deviceAddHint')}</p>}
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={onClose}>
+              {t('common.cancel')}
+            </Button>
+            <Button type="submit" disabled={save.isPending || name.trim().length < 2 || (!device && !code.trim())}>
+              {t('common.save')}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   );
 }
 

@@ -85,7 +85,10 @@ export function UsersPage() {
           <tbody>
             {users.data?.map((u) => (
               <Tr key={u.id}>
-                <Td className="font-medium">{u.displayName}</Td>
+                <Td>
+                  <div className="font-medium">{u.displayName}</div>
+                  {u.employee && <div className="text-xs text-stone-500">{t('users.employee')}: {u.employee.name}</div>}
+                </Td>
                 <Td dir="ltr" className="text-start text-stone-500">{u.username}</Td>
                 <Td>
                   <div className="flex flex-wrap gap-1">
@@ -159,6 +162,10 @@ function UserDialog({ user, onClose, onSaved }: { user: UserRow | null; onClose:
   const branches = useQuery({ queryKey: ['branches'], queryFn: ({ signal }) => api.get<Branch[]>('/branches', signal) });
   const catalog = usePermissionCatalog();
   const self = user?.id === me?.user.id;
+  const employees = useQuery({
+    queryKey: ['users', 'employee-options'],
+    queryFn: ({ signal }) => api.get<{ id: string; code: number; name: string; jobTitle: string | null; branch: string; linkedUser: { id: string; username: string } | null }[]>('/users/employee-options', signal),
+  });
 
   const [form, setForm] = useState({
     username: user?.username ?? '',
@@ -167,6 +174,7 @@ function UserDialog({ user, onClose, onSaved }: { user: UserRow | null; onClose:
     locale: (user?.locale ?? 'ar') as 'ar' | 'en',
     roleIds: user?.roles.map((r) => r.id) ?? [],
     branchIds: user?.branches.map((b) => b.id) ?? (me?.branches.length === 1 ? [me.branches[0]!.id] : []),
+    employeeId: user?.employee?.id ?? '',
     overrides: Object.fromEntries((user?.permissionOverrides ?? []).map((o) => [o.key, o.granted])) as Record<string, boolean>,
   });
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -180,6 +188,7 @@ function UserDialog({ user, onClose, onSaved }: { user: UserRow | null; onClose:
             displayName: form.displayName,
             locale: form.locale,
             branchIds: form.branchIds,
+            employeeId: form.employeeId || null,
             ...(self
               ? {}
               : {
@@ -194,6 +203,7 @@ function UserDialog({ user, onClose, onSaved }: { user: UserRow | null; onClose:
             locale: form.locale,
             roleIds: form.roleIds,
             branchIds: form.branchIds,
+            employeeId: form.employeeId || null,
           }),
     onSuccess: () => {
       toast.success(t('common.saved'));
@@ -234,6 +244,21 @@ function UserDialog({ user, onClose, onSaved }: { user: UserRow | null; onClose:
                 <Input type="password" dir="ltr" autoComplete="new-password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} required />
               </Field>
             )}
+            <Field label={t('users.employee')} error={errors.employeeId} hint={t('users.employeeHint')}>
+              <Select value={form.employeeId} onChange={(e) => setForm({ ...form, employeeId: e.target.value })}>
+                <option value="">{t('users.employeeNone')}</option>
+                {employees.data?.map((e) => {
+                  const taken = !!e.linkedUser && e.linkedUser.id !== user?.id;
+                  return (
+                    <option key={e.id} value={e.id} disabled={taken}>
+                      {e.code} — {e.name}
+                      {e.jobTitle ? ` (${e.jobTitle})` : ''} · {e.branch}
+                      {taken ? ` — ${t('users.employeeLinkedTo', { user: e.linkedUser!.username })}` : ''}
+                    </option>
+                  );
+                })}
+              </Select>
+            </Field>
             <Field label={t('common.language')}>
               <Select value={form.locale} onChange={(e) => setForm({ ...form, locale: e.target.value as 'ar' | 'en' })}>
                 <option value="ar">العربية</option>

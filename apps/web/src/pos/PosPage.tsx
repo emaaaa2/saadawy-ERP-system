@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Banknote, CreditCard, Minus, PauseCircle, Plus, Printer, RotateCcw, Smartphone, Trash2, UserRound, Wallet, X } from 'lucide-react';
+import { Banknote, CreditCard, IdCard, Minus, PauseCircle, Plus, Printer, RotateCcw, Smartphone, Trash2, UserRound, Wallet, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
@@ -198,6 +198,9 @@ function Till({ current }: { current: Current & { shift: ShiftSummary } }) {
   const [lines, setLines] = useState<CartLine[]>([]);
   const [invDisc, setInvDisc] = useState<{ type: 'PERCENT' | 'AMOUNT'; value: string }>({ type: 'AMOUNT', value: '' });
   const [customer, setCustomer] = useState<CustomerRef | null>(null);
+  // Kept across sales: the same salesperson usually serves several customers in a row.
+  const [salespersonId, setSalespersonId] = useState('');
+  const salespeople = useQuery({ queryKey: ['pos', 'salespeople'], queryFn: ({ signal }) => api.get<{ id: string; code: number; name: string }[]>('/pos/salespeople', signal), staleTime: 5 * 60_000 });
   const [heldId, setHeldId] = useState<string | null>(null);
   const [dialog, setDialog] = useState<'pay' | 'held' | 'clear' | 'customer' | null>(null);
   const [sold, setSold] = useState<Invoice | null>(null);
@@ -369,6 +372,20 @@ function Till({ current }: { current: Current & { shift: ShiftSummary } }) {
 
       {/* Totals & actions */}
       <aside className="flex min-h-0 flex-col gap-3 border-s border-stone-200 bg-surface p-4">
+        {!!salespeople.data?.length && (
+          <label className="flex items-center gap-2 rounded-lg border border-stone-200 p-2 text-sm">
+            <IdCard className="size-5 shrink-0 text-gold" aria-hidden />
+            <span className="shrink-0 text-xs text-stone-500">{t('pos.salesperson')}</span>
+            <Select aria-label={t('pos.salesperson')} className="h-8 min-w-0 flex-1" value={salespersonId} onChange={(e) => setSalespersonId(e.target.value)}>
+              <option value="">{t('pos.salespersonAuto')}</option>
+              {salespeople.data.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </Select>
+          </label>
+        )}
         <button
           onClick={() => setDialog('customer')}
           className="flex items-center gap-3 rounded-lg border border-stone-200 p-3 text-start hover:bg-tint/30"
@@ -448,6 +465,7 @@ function Till({ current }: { current: Current & { shift: ShiftSummary } }) {
             lines: lines.map((l) => ({ variantId: l.variantId, quantity: l.quantity, discount: l.discountPct ? { type: 'PERCENT', value: l.discountPct } : null })),
             invoiceDiscount: invDisc.value ? invDisc : null,
             customer: customer ? { id: customer.id ?? null, name: customer.name || null, phone: customer.phone || null } : null,
+            ...(salespersonId ? { salespersonId } : {}),
             payments,
             approvalToken,
             heldInvoiceId: heldId,

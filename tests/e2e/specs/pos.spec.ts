@@ -53,3 +53,21 @@ test('the till refuses to sell more than is in stock', async ({ page }) => {
   await expect(page.locator('[data-sonner-toast]').filter({ hasText: /الرصيد|المتاح|غير كاف/ }).first()).toBeVisible();
   expect(await stockOf(page, p.id)).toBe(1);
 });
+
+test('fast scanning: five scans in a row, no waiting between them, are five pieces (none lost or cut)', async ({ page }) => {
+  const p = await stockedProduct(page, 'مسح سريع', 10, 50);
+  await page.goto('/pos');
+  const value = await page.locator('select option', { hasText: 'E1' }).first().getAttribute('value');
+  if (value) {
+    await page.locator('select').first().selectOption(value);
+    await page.getByRole('button', { name: 'استخدام هذا الجهاز' }).click();
+  }
+  const scan = page.getByPlaceholder('امسح الباركود أو ابحث (F2)');
+  await scan.click();
+  // A keyboard-wedge scanner: the digits then Enter, as fast as the keyboard events go.
+  for (let i = 0; i < 5; i++) await page.keyboard.type(`${p.code}\n`, { delay: 0 });
+  await expect(page.getByText(/مسح سريع/).first()).toBeVisible();
+  await expect(page.locator('table tbody tr')).toHaveCount(1);
+  await expect(page.locator('table tbody tr input[inputmode="numeric"]')).toHaveValue('5', { timeout: 10_000 });
+  await page.keyboard.press('Escape');
+});

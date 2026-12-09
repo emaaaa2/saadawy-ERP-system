@@ -37,6 +37,12 @@ export function ReceiptView({ invoice, settings, reprint }: { invoice: Invoice; 
           <span>{invoice.createdByName}</span>
         </div>
       )}
+      {invoice.salespersonName && (
+        <div style={row}>
+          <span>{t('receipt.salesperson')}</span>
+          <span>{invoice.salespersonName}</span>
+        </div>
+      )}
       {(invoice.customer || invoice.customerName) && (
         <div style={row}>
           <span>{t('receipt.customer')}</span>

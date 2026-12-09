@@ -18,6 +18,8 @@ export const createUserSchema = z.object({
   roleIds: z.array(z.string().uuid()).min(1, 'اختر دورًا واحدًا على الأقل'),
   branchIds: z.array(z.string().uuid()).default([]),
   locale: z.enum(['ar', 'en']).default('ar'),
+  /** The employee this login belongs to (sales commission, payslip, audit). */
+  employeeId: z.string().uuid().nullable().optional(),
 });
 
 export const updateUserSchema = z.object({
@@ -27,6 +29,7 @@ export const updateUserSchema = z.object({
   status: z.enum(['ACTIVE', 'INACTIVE']).optional(),
   locale: z.enum(['ar', 'en']).optional(),
   permissionOverrides: z.array(z.object({ key: permissionKey, granted: z.boolean() })).optional(),
+  employeeId: z.string().uuid().nullable().optional(),
 });
 
 export const resetPasswordSchema = z.object({ newPassword: passwordSchema });
@@ -35,6 +38,7 @@ const userInclude = {
   roles: { include: { role: { select: { id: true, key: true, nameAr: true, nameEn: true } } } },
   branches: { include: { branch: { select: { id: true, code: true, nameAr: true } } } },
   permissionOverrides: true,
+  employee: { select: { id: true, code: true, name: true, status: true } },
   _count: { select: { sessions: { where: { revokedAt: null, expiresAt: { gt: new Date(0) } } } } },
 } satisfies Prisma.UserInclude;
 
@@ -54,6 +58,7 @@ function present(u: UserRow) {
     roles: u.roles.map((r) => r.role),
     branches: u.branches.map((b) => b.branch),
     permissionOverrides: u.permissionOverrides.map((o) => ({ key: o.permissionKey, granted: o.granted })),
+    employee: u.employee,
   };
 }
 
@@ -104,6 +109,28 @@ export class UsersService {
     }
   }
 
+  /** A login can belong to one current employee, and an employee to one login. */
+  private async assertEmployee(employeeId: string | null | undefined, userId?: string) {
+    if (!employeeId) return;
+    const e = await this.prisma.employee.findUnique({ where: { id: employeeId }, include: { user: { select: { id: true, username: true } } } });
+    if (!e || e.status === 'TERMINATED') {
+      throw new AppError('VALIDATION_FAILED', 'الموظف غير موجود أو انتهت خدمته', HttpStatus.UNPROCESSABLE_ENTITY, { fields: { employeeId: 'الموظف غير موجود أو انتهت خدمته' } });
+    }
+    if (e.user && e.user.id !== userId) {
+      throw conflict('EMPLOYEE_LINKED', `الموظف مربوط بالفعل بالمستخدم ${e.user.username}`, { fields: { employeeId: `مربوط بالمستخدم ${e.user.username}` } });
+    }
+  }
+
+  /** Employees to link to a login (for whoever manages users; no salary data). */
+  async employeeOptions() {
+    const rows = await this.prisma.employee.findMany({
+      where: { status: { not: 'TERMINATED' } },
+      orderBy: { code: 'asc' },
+      select: { id: true, code: true, name: true, jobTitle: true, branch: { select: { nameAr: true } }, user: { select: { id: true, username: true } } },
+    });
+    return rows.map((e) => ({ id: e.id, code: e.code, name: e.name, jobTitle: e.jobTitle, branch: e.branch.nameAr, linkedUser: e.user }));
+  }
+
   private async isSuperAdmin(userId: string) {
     return (await this.prisma.userRole.count({ where: { userId, role: { key: 'SUPER_ADMIN' } } })) > 0;
   }
@@ -113,6 +140,7 @@ export class UsersService {
     if (problem) throw new AppError('VALIDATION_FAILED', problem, HttpStatus.UNPROCESSABLE_ENTITY, { fields: { password: problem } });
     await this.assertCanAssign(actor, input.roleIds, []);
     await this.assertBranches(input.branchIds);
+    await this.assertEmployee(input.employeeId);
     if (await this.prisma.user.findUnique({ where: { username: input.username } })) {
       throw conflict('USERNAME_TAKEN', 'اسم المستخدم مستخدم بالفعل', { fields: { username: 'اسم المستخدم مستخدم بالفعل' } });
     }
@@ -123,6 +151,7 @@ export class UsersService {
           username: input.username,
           displayName: input.displayName,
           locale: input.locale,
+          employeeId: input.employeeId ?? null,
           passwordHash,
           mustChangePassword: true,
           roles: { create: input.roleIds.map((roleId) => ({ roleId })) },
@@ -133,7 +162,7 @@ export class UsersService {
         action: 'user.create',
         entityType: 'User',
         entityId: user.id,
-        after: { username: input.username, displayName: input.displayName, roleIds: input.roleIds, branchIds: input.branchIds },
+        after: { username: input.username, displayName: input.displayName, roleIds: input.roleIds, branchIds: input.branchIds, employeeId: input.employeeId ?? null },
       });
       return user.id;
     });
@@ -152,6 +181,7 @@ export class UsersService {
     const grants = (input.permissionOverrides ?? []).filter((o) => o.granted).map((o) => o.key);
     const roles = await this.assertCanAssign(actor, roleIds, grants);
     if (input.branchIds) await this.assertBranches(input.branchIds);
+    await this.assertEmployee(input.employeeId, id);
 
     // Never leave the system without an active super admin.
     const losesSuper = targetIsSuper && (input.status === 'INACTIVE' || !roles.some((r) => r.key === 'SUPER_ADMIN'));
@@ -165,7 +195,7 @@ export class UsersService {
     await this.prisma.$transaction(async (tx) => {
       await tx.user.update({
         where: { id },
-        data: { displayName: input.displayName, status: input.status, locale: input.locale },
+        data: { displayName: input.displayName, status: input.status, locale: input.locale, ...(input.employeeId !== undefined ? { employeeId: input.employeeId } : {}) },
       });
       if (input.roleIds) {
         await tx.userRole.deleteMany({ where: { userId: id } });

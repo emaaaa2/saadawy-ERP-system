@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Ban, CheckCircle2, Package, Pencil, Plus, RotateCcw, Trash2, Truck, Wallet, XCircle } from 'lucide-react';
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import JsBarcode from 'jsbarcode';
+import { Ban, CheckCircle2, Package, Pencil, Plus, Printer, RotateCcw, Trash2, Truck, Wallet, XCircle } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useNavigate, useParams } from 'react-router';
 import { toast } from 'sonner';
@@ -10,6 +11,7 @@ import { ProductPicker, type Picked } from '@/catalog/ProductPicker';
 import { nameOf, variantLabel, type Page } from '@/catalog/types';
 import { displayPhone, type Customer } from '@/customers/CustomersPages';
 import { PageHeader } from '@/components/Layout';
+import { PrintArea, useCompany } from '@/components/PrintArea';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Badge, Card, CardContent, CardHeader, CardTitle, Field, Input, Select, Table, Td, Th, Tr } from '@/components/ui/primitives';
@@ -490,11 +492,18 @@ export function OrderDetailPage() {
   const money = (v: string | number) => formatMoney(v, locale);
   return (
     <div className="mx-auto grid max-w-7xl gap-4">
+      <ShippingLabel o={o} />
       <PageHeader
         title={`${t('orders.number')} ${o.number}`}
         subtitle={`${formatDateTime(o.createdAt, locale)} · ${t(`orders.SOURCE.${o.source}` as never)}${o.externalOrderId ? ` · ${o.externalOrderId}` : ''}${o.createdByName ? ` · ${o.createdByName}` : ''}`}
         actions={
-          <div className="flex gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {s !== 'CANCELLED' && (
+              <Button variant="outline" size="sm" onClick={() => window.print()}>
+                <Printer />
+                {t('orders.printLabel')}
+              </Button>
+            )}
             <Badge tone={orderStatusTone[s]} className="px-3 py-1 text-sm">
               {t(`orders.STATUS.${s}`)}
             </Badge>
@@ -1000,5 +1009,68 @@ function EditDialog({ order, onClose, onDone }: { order: OrderDetail; onClose: (
         </form>
       </DialogContent>
     </Dialog>
+  );
+}
+
+function Barcode({ value }: { value: string }) {
+  const ref = useRef<SVGSVGElement>(null);
+  useEffect(() => {
+    if (ref.current) JsBarcode(ref.current, value, { format: 'CODE128', displayValue: true, fontSize: 14, margin: 0, height: 50, width: 2, background: 'transparent' });
+  }, [value]);
+  return <svg ref={ref} style={{ maxWidth: '100%' }} />;
+}
+
+/** 100 × 150 mm courier label (the usual thermal label size): receiver large, amount to collect large, scannable order number. */
+function ShippingLabel({ o }: { o: OrderDetail }) {
+  const { t, i18n } = useTranslation();
+  const locale = i18n.language as Locale;
+  const company = useCompany().data;
+  const pieces = o.items.reduce((a, i) => a + i.quantity, 0);
+  // What the courier collects at the door: the order total minus what the customer already paid (deposit / online).
+  // (codDue is only set once the order is delivered, so it cannot be used on a label printed before shipping.)
+  const collect = Math.max(0, Number(o.grandTotal) - Number(o.prepaidAmount));
+  const box = { border: '1px solid #000', padding: '2mm', marginBottom: '2mm' } as const;
+  return (
+    <PrintArea size="100mm 150mm" margin="4mm">
+      <div style={{ fontSize: 11, lineHeight: 1.35 }}>
+        <div style={{ ...box, display: 'flex', justifyContent: 'space-between', gap: 6 }}>
+          <div>
+            <div style={{ fontSize: 9 }}>{t('orders.labelFrom')}</div>
+            <div style={{ fontWeight: 700 }}>{company?.nameAr ?? ''}</div>
+            <div dir="ltr" style={{ textAlign: 'start' }}>{company?.phone ?? ''}</div>
+          </div>
+          <div style={{ textAlign: 'end' }}>
+            <div>{formatDate(o.createdAt, locale)}</div>
+            {o.shippingCompany && <div style={{ fontWeight: 700 }}>{o.shippingCompany.name}</div>}
+            {o.trackingNumber && <div dir="ltr">{o.trackingNumber}</div>}
+          </div>
+        </div>
+        <div style={box}>
+          <div style={{ fontSize: 9 }}>{t('orders.labelTo')}</div>
+          <div style={{ fontSize: 16, fontWeight: 700 }}>{o.customerName}</div>
+          <div dir="ltr" style={{ fontSize: 14, fontWeight: 700, textAlign: 'start' }}>
+            {displayPhone(o.phone)}
+            {o.phone2 ? ` / ${displayPhone(o.phone2)}` : ''}
+          </div>
+          <div style={{ fontWeight: 700 }}>
+            {o.governorate}
+            {o.area ? ` — ${o.area}` : ''}
+          </div>
+          <div>{o.address}</div>
+        </div>
+        <div style={{ ...box, textAlign: 'center' }}>
+          <div style={{ fontSize: 9 }}>{collect > 0 ? t('orders.labelCollect') : ''}</div>
+          <div style={{ fontSize: collect > 0 ? 20 : 13, fontWeight: 700 }}>{collect > 0 ? formatMoney(collect, locale) : t('orders.labelPaid')}</div>
+        </div>
+        <div style={{ textAlign: 'center', marginBottom: '2mm' }}>
+          <Barcode value={o.number} />
+        </div>
+        <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+          <span>{t('orders.labelPieces', { n: pieces })}</span>
+          {o.externalOrderId && <span dir="ltr">{o.externalOrderId}</span>}
+        </div>
+        {o.customerNotes && <div style={{ marginTop: '1mm', borderTop: '1px dashed #000', paddingTop: '1mm' }}>{o.customerNotes}</div>}
+      </div>
+    </PrintArea>
   );
 }
