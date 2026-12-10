@@ -483,12 +483,12 @@ export function PurchaseDetailPage() {
         {p.notes && ` · ${p.notes}`}
       </p>
 
-      <div className="flex gap-1 border-b border-stone-200">
+      <div className="flex gap-1 overflow-x-auto border-b border-stone-200">
         {(['items', 'receipts', 'returns', 'payments'] as const).map((k) => (
           <button
             key={k}
             onClick={() => setTab(k)}
-            className={cn('-mb-px border-b-2 px-4 py-2 text-sm', tab === k ? 'border-gold font-semibold' : 'border-transparent text-stone-500 hover:text-ink')}
+            className={cn('-mb-px shrink-0 whitespace-nowrap border-b-2 px-4 py-2 text-sm', tab === k ? 'border-gold font-semibold' : 'border-transparent text-stone-500 hover:text-ink')}
           >
             {t(k === 'items' ? 'purchases.items' : k === 'receipts' ? 'purchases.receipts' : k === 'returns' ? 'purchases.returns' : 'suppliers.payments')}
           </button>

@@ -230,7 +230,7 @@ export function NotificationsPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex border-b border-stone-200" role="tablist">
           {(['open', 'unread', 'all'] as const).map((k) => (
-            <button key={k} role="tab" aria-selected={status === k} onClick={() => setStatus(k)} className={cn('-mb-px border-b-2 px-4 py-2 text-sm', status === k ? 'border-gold font-semibold' : 'border-transparent text-stone-500 hover:text-ink')}>
+            <button key={k} role="tab" aria-selected={status === k} onClick={() => setStatus(k)} className={cn('-mb-px shrink-0 whitespace-nowrap border-b-2 px-4 py-2 text-sm', status === k ? 'border-gold font-semibold' : 'border-transparent text-stone-500 hover:text-ink')}>
               {t(`notif.${k}`)}
               {k === 'unread' && unread > 0 && <span className="ms-1.5 tabular-nums">({unread})</span>}
             </button>

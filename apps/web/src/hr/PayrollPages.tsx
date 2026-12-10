@@ -71,7 +71,7 @@ export function PayrollPage() {
       />
       <div className="flex border-b border-stone-200" role="tablist">
         {(['runs', 'adjustments'] as const).map((k) => (
-          <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)} className={cn('-mb-px border-b-2 px-4 py-2 text-sm', tab === k ? 'border-gold font-semibold' : 'border-transparent text-stone-500 hover:text-ink')}>
+          <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)} className={cn('-mb-px shrink-0 whitespace-nowrap border-b-2 px-4 py-2 text-sm', tab === k ? 'border-gold font-semibold' : 'border-transparent text-stone-500 hover:text-ink')}>
             {k === 'runs' ? t('payroll.runs') : t('payroll.adjustmentsTab')}
           </button>
         ))}

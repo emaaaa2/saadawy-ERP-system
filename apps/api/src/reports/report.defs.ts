@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { ACCOUNTS } from '../finance/ledger';
-import { leaveBalance } from '../hr/employees.service';
+import { cairoInstant, leaveBalance } from '../hr/employees.service';
 import { SETTINGS } from '../settings/settings.service';
 import type { Column, ReportContext, ReportDef, Row } from './report.types';
 
@@ -127,6 +127,11 @@ async function ledgerBy(c: ReportContext, account: string, dim: 'supplierId' | '
     FROM journal_lines l JOIN journal_entries e ON e.id = l."entryId" JOIN ledger_accounts a ON a.id = l."ledgerAccountId"
     WHERE a.code = ${account} AND ${col} IS NOT NULL AND e."entryDate" <= ${c.f.to}::date GROUP BY 1`;
 }
+
+const shiftDays = (iso: string, n: number) => new Date(Date.parse(`${iso}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+const cairoToday = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Cairo' });
+/** Change from previous to current, as a percentage (null when there was nothing before). */
+const change = (cur: Prisma.Decimal, prev: Prisma.Decimal) => (prev.isZero() ? null : cur.minus(prev).times(100).dividedBy(prev.abs()).toFixed(1));
 
 export const REPORTS: ReportDef[] = [
   // ───────────── Sales ─────────────
@@ -270,6 +275,73 @@ export const REPORTS: ReportDef[] = [
         SELECT EXTRACT(HOUR FROM i."postedAt" AT TIME ZONE ${TZ})::int AS h, COUNT(*)::bigint AS n, SUM(i."grandTotal" - i."shippingFee") AS net
         FROM sales_invoices i WHERE ${postedIn(c)} GROUP BY 1 ORDER BY 1`;
       return rows.map((r) => ({ hour: `${String(r.h).padStart(2, '0')}:00`, invoices: i(r.n), net: m(r.net), avgTicket: m(D(r.net).dividedBy(i(r.n) || 1)) }));
+    },
+  },
+  {
+    key: 'sales.byWeekday',
+    group: 'sales',
+    ar: 'المبيعات حسب يوم الأسبوع',
+    en: 'Sales by day of week',
+    filters: ['range', 'branch'],
+    chart: { type: 'bar', x: 'day', y: 'net' },
+    columns: [col('day', 'اليوم', 'Day', 'text'), count('days', 'عدد الأيام', 'Days'), count('invoices', 'الفواتير', 'Invoices'), money('net', 'المبيعات', 'Sales'), col('perDay', 'متوسط اليوم', 'Avg. per day', 'money'), col('avgTicket', 'متوسط الفاتورة', 'Avg. ticket', 'money')],
+    run: async (c) => {
+      const rows = await c.tx.$queryRaw<{ dow: number; n: bigint; days: bigint; net: Prisma.Decimal }[]>`
+        SELECT EXTRACT(DOW FROM i."postedAt" AT TIME ZONE ${TZ})::int AS dow, COUNT(*)::bigint AS n,
+          COUNT(DISTINCT (i."postedAt" AT TIME ZONE ${TZ})::date)::bigint AS days, SUM(i."grandTotal" - i."shippingFee") AS net
+        FROM sales_invoices i WHERE ${postedIn(c)} GROUP BY 1`;
+      // The Egyptian week starts on Saturday.
+      const names = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+      return [6, 0, 1, 2, 3, 4, 5].flatMap((dow) => {
+        const r = rows.find((x) => x.dow === dow);
+        if (!r) return [];
+        return [{ day: names[dow]!, days: i(r.days), invoices: i(r.n), net: m(r.net), perDay: m(D(r.net).dividedBy(i(r.days) || 1)), avgTicket: m(D(r.net).dividedBy(i(r.n) || 1)) }];
+      });
+    },
+  },
+  {
+    key: 'sales.periodCompare',
+    group: 'sales',
+    ar: 'مقارنة فترتين (حسب الفرع)',
+    en: 'Period comparison by branch',
+    filters: ['range', 'branch'],
+    columns: [
+      col('branch', 'الفرع', 'Branch', 'text'),
+      money('netSales', 'صافي المبيعات', 'Net sales'),
+      money('prevNetSales', 'الفترة السابقة', 'Previous period'),
+      col('salesChange', 'التغيير %', 'Change %', 'percent'),
+      count('invoices', 'الفواتير', 'Invoices'),
+      count('prevInvoices', 'فواتير الفترة السابقة', 'Previous invoices'),
+      money('profit', 'مجمل الربح', 'Gross profit', { profit: true }),
+      money('prevProfit', 'ربح الفترة السابقة', 'Previous profit', { profit: true }),
+      col('profitChange', 'تغيير الربح %', 'Profit change %', 'percent', { profit: true }),
+    ],
+    run: async (c) => {
+      // The previous period has the same length and ends the day before "from".
+      const span = Math.round((Date.parse(c.f.to) - Date.parse(c.f.from)) / 86_400_000) + 1;
+      const pf = shiftDays(c.f.from, -span);
+      const prev: ReportContext = { ...c, f: { ...c.f, from: pf, to: shiftDays(c.f.from, -1) }, start: cairoInstant(pf, '00:00'), end: c.start };
+      const branches = await c.tx.$queryRaw<{ id: string; name: string }[]>`SELECT b.id, b."nameAr" AS name FROM branches b WHERE TRUE ${c.branch(Prisma.sql`b.id`)} ORDER BY b.code`;
+      const out: Row[] = [];
+      for (const b of branches) {
+        const one = (x: ReportContext): ReportContext => ({ ...x, branch: (column) => Prisma.sql`AND ${column} = ${b.id}::uuid` });
+        const sum = (rows: Row[], k: string) => rows.reduce((t, r) => t.plus(D((r[k] as string) ?? 0)), D(0));
+        const [now, before] = [await dailySales(one(c)), await dailySales(one(prev))];
+        if (!now.length && !before.length) continue;
+        const [ns, ps, np, pp] = [sum(now, 'netSales'), sum(before, 'netSales'), sum(now, 'profit'), sum(before, 'profit')];
+        out.push({
+          branch: b.name,
+          netSales: m(ns),
+          prevNetSales: m(ps),
+          salesChange: change(ns, ps),
+          invoices: now.reduce((t, r) => t + Number(r.invoices), 0),
+          prevInvoices: before.reduce((t, r) => t + Number(r.invoices), 0),
+          profit: m(np),
+          prevProfit: m(pp),
+          profitChange: change(np, pp),
+        });
+      }
+      return out;
     },
   },
   {
@@ -555,6 +627,92 @@ export const REPORTS: ReportDef[] = [
         FROM sales_invoices i JOIN customers cu ON cu.id = i."customerId" WHERE ${postedIn(c)}
         GROUP BY 1, 2, 3, 4 ORDER BY SUM(i."grandTotal" - i."returnedTotal") DESC LIMIT ${c.f.limit}`;
       return rows.map((r) => ({ _link: `/customers/${r.id}`, code: r.code, name: r.name, phone: r.phone?.startsWith('20') ? `0${r.phone.slice(2)}` : r.phone, invoices: i(r.n), spent: m(r.spent), returns: m(r.ret), net: m(D(r.spent).minus(r.ret)), last: r.last.toISOString() }));
+    },
+  },
+  {
+    key: 'customers.inactive',
+    group: 'customers',
+    ar: 'عملاء انقطعوا عن الشراء',
+    en: 'Lapsed customers',
+    permissions: ['customers.manage'],
+    filters: ['branch', 'days', 'limit'],
+    columns: [col('code', 'الكود', 'Code', 'text'), col('name', 'العميل', 'Customer', 'text'), col('phone', 'الهاتف', 'Phone', 'text'), count('invoices', 'عدد الفواتير', 'Invoices'), money('net', 'إجمالي مشترياته', 'Total bought'), col('last', 'آخر شراء', 'Last purchase', 'date'), col('daysSince', 'من كام يوم', 'Days since', 'int')],
+    run: async (c) => {
+      // Customers who bought before but nothing in the last N days (default 60), best customers first.
+      const days = c.f.days ?? 60;
+      const rows = await c.tx.$queryRaw<{ id: string; code: number; name: string; phone: string | null; n: bigint; net: Prisma.Decimal; last: Date }[]>`
+        SELECT cu.id, cu.code, cu.name, cu.phone, COUNT(*)::bigint AS n, SUM(i."grandTotal" - i."returnedTotal") AS net, MAX(i."postedAt") AS last
+        FROM sales_invoices i JOIN customers cu ON cu.id = i."customerId"
+        WHERE i.status = 'POSTED' AND cu.status = 'ACTIVE' ${c.branch(Prisma.sql`i."branchId"`)}
+        GROUP BY 1, 2, 3, 4 HAVING MAX(i."postedAt") < now() - make_interval(days => ${days}::int)
+        ORDER BY net DESC LIMIT ${c.f.limit}`;
+      const today = Date.parse(`${cairoToday()}T00:00:00Z`);
+      return rows.map((r) => {
+        const last = r.last.toLocaleDateString('en-CA', { timeZone: 'Africa/Cairo' });
+        return { _link: `/customers/${r.id}`, code: r.code, name: r.name, phone: r.phone?.startsWith('20') ? `0${r.phone.slice(2)}` : r.phone, invoices: i(r.n), net: m(r.net), last, daysSince: Math.round((today - Date.parse(`${last}T00:00:00Z`)) / 86_400_000) };
+      });
+    },
+  },
+  {
+    key: 'purchasing.bySupplier',
+    group: 'purchasing',
+    ar: 'المشتريات حسب المورد',
+    en: 'Purchases by supplier',
+    permissions: ['suppliers.manage'],
+    filters: ['range', 'branch'],
+    columns: [col('code', 'الكود', 'Code', 'text'), col('name', 'المورد', 'Supplier', 'text'), count('invoices', 'الفواتير', 'Invoices'), money('ordered', 'المطلوب', 'Ordered'), money('received', 'المستلم', 'Received'), money('returned', 'المرتجع', 'Returned'), money('paid', 'المدفوع عليها', 'Paid'), money('remaining', 'الباقي عليها', 'Outstanding')],
+    run: async (c) => {
+      const rows = await c.tx.$queryRaw<{ id: string; code: number; name: string; n: bigint; ord: Prisma.Decimal; rec: Prisma.Decimal; ret: Prisma.Decimal; paid: Prisma.Decimal }[]>`
+        SELECT s.id, s.code, s.name, COUNT(*)::bigint AS n, SUM(p."grandTotal") AS ord, SUM(p."receivedTotal") AS rec, SUM(p."returnedTotal") AS ret, SUM(p."paidTotal") AS paid
+        FROM purchase_invoices p JOIN suppliers s ON s.id = p."supplierId"
+        WHERE p.status NOT IN ('DRAFT', 'CANCELLED') AND p."purchaseDate" BETWEEN ${c.f.from}::date AND ${c.f.to}::date ${c.branch(Prisma.sql`p."branchId"`)}
+        GROUP BY 1, 2, 3 ORDER BY SUM(p."receivedTotal") DESC`;
+      return rows.map((r) => ({ _link: `/suppliers/${r.id}`, code: r.code, name: r.name, invoices: i(r.n), ordered: m(r.ord), received: m(r.rec), returned: m(r.ret), paid: m(r.paid), remaining: m(D(r.rec).minus(r.ret).minus(r.paid)) }));
+    },
+  },
+  {
+    key: 'suppliers.aging',
+    group: 'purchasing',
+    ar: 'أعمار ديون الموردين',
+    en: 'Supplier aging',
+    permissions: ['suppliers.manage'],
+    filters: [],
+    columns: [col('code', 'الكود', 'Code', 'text'), col('name', 'المورد', 'Supplier', 'text'), money('balance', 'المستحق', 'Owed'), money('notDue', 'لسه ما استحقش', 'Not due'), money('d30', 'متأخر 1–30 يوم', '1–30 days'), money('d60', '31–60', '31–60 days'), money('d90', '61–90', '61–90 days'), money('over90', 'أكتر من 90', '90+ days')],
+    run: async (c) => {
+      // Balance today from the supplier ledger, spread over the newest received invoices (oldest debt is paid first).
+      // A balance older than any invoice (an opening balance) counts as 90+.
+      const today = cairoToday();
+      const bal = await c.tx.$queryRaw<{ id: string; owed: Prisma.Decimal }[]>`
+        SELECT l."supplierId" AS id, SUM(l.credit - l.debit) AS owed FROM journal_lines l JOIN ledger_accounts a ON a.id = l."ledgerAccountId"
+        WHERE a.code = ${ACCOUNTS.SUPPLIERS} AND l."supplierId" IS NOT NULL GROUP BY 1 HAVING SUM(l.credit - l.debit) > 0`;
+      if (!bal.length) return [];
+      const ids = bal.map((b) => b.id);
+      const invoices = await c.tx.$queryRaw<{ sid: string; amount: Prisma.Decimal; due: Date }[]>`
+        SELECT "supplierId" AS sid, "receivedTotal" - "returnedTotal" AS amount, COALESCE("dueDate", "purchaseDate") AS due
+        FROM purchase_invoices WHERE "supplierId" = ANY(${ids}::uuid[]) AND status <> 'CANCELLED' AND "receivedTotal" - "returnedTotal" > 0
+        ORDER BY COALESCE("dueDate", "purchaseDate") DESC, "createdAt" DESC`;
+      const sup = new Map((await c.tx.supplier.findMany({ where: { id: { in: ids } }, select: { id: true, code: true, name: true } })).map((s) => [s.id, s]));
+      const t = Date.parse(`${today}T00:00:00Z`);
+      const bucket = (due: Date | null) => {
+        if (!due) return 'over90';
+        const late = Math.round((t - due.getTime()) / 86_400_000);
+        return late <= 0 ? 'notDue' : late <= 30 ? 'd30' : late <= 60 ? 'd60' : late <= 90 ? 'd90' : 'over90';
+      };
+      return bal
+        .map((b) => {
+          const out: Record<string, Prisma.Decimal> = { notDue: D(0), d30: D(0), d60: D(0), d90: D(0), over90: D(0) };
+          let left = D(b.owed);
+          for (const inv of invoices.filter((x) => x.sid === b.id)) {
+            if (left.lte(0)) break;
+            const part = Prisma.Decimal.min(left, inv.amount);
+            out[bucket(inv.due)] = out[bucket(inv.due)]!.plus(part);
+            left = left.minus(part);
+          }
+          if (left.gt(0)) out.over90 = out.over90!.plus(left);
+          const s = sup.get(b.id);
+          return { _link: `/suppliers/${b.id}`, code: s?.code ?? null, name: s?.name ?? '—', balance: m(b.owed), notDue: m(out.notDue), d30: m(out.d30), d60: m(out.d60), d90: m(out.d90), over90: m(out.over90) } as Row;
+        })
+        .sort((a, b) => Number(b.over90) - Number(a.over90) || Number(b.balance) - Number(a.balance));
     },
   },
   {

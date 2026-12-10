@@ -336,6 +336,15 @@ X-CSRF-Token: …
   - `PATCH orders?order_number=eq.… {status}`.
 - **الإعداد:** `sync.website = {enabled, pushStock, pushPrices, pullOrders, pushOrderStatus}`. البيئة: `WEBSITE_SUPABASE_URL`، و`WEBSITE_SUPABASE_SERVICE_ROLE_KEY`، و`WEBSITE_ADAPTER=supabase|fake` (`fake` للتجربة بس ومرفوض في التشغيل الفعلي).
 
+## 20. تقارير إضافية (2026-12-09)
+| المفتاح | الفلاتر | ملاحظات |
+|---|---|---|
+| `sales.periodCompare` | range، branch | صف لكل فرع: الفترة دي جنب الفترة اللي قبلها بنفس الطول، و`salesChange`/`profitChange` نسبة مئوية (`null` لو الفترة السابقة صفر) |
+| `sales.byWeekday` | range، branch | من السبت للجمعة، و`perDay` = المبيعات ÷ أيام البيع الفعلية |
+| `customers.inactive` | branch، days (60)، limit | محتاج `customers.manage` |
+| `purchasing.bySupplier` | range، branch | الفواتير بتاريخ الشراء، من غير المسودات والملغية |
+| `suppliers.aging` | — | الحالة النهارده. الرصيد من حساب 2100، والأقدم بيتسدد الأول |
+
 ## 19. الموارد البشرية: الإجازة السنوية وتقارير الموظفين (2026-12-09)
 | Method | Path | ملاحظات |
 |---|---|---|

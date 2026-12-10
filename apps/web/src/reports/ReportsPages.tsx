@@ -248,7 +248,7 @@ export function ReportPage() {
           </div>
         }
       />
-      {def && (
+      {def && def.filters.length > 0 && (
         <Card className="print:hidden">
           <CardContent className="pt-4">
             {def.filters.includes('range') ? (
@@ -368,7 +368,7 @@ function ExtraFilters({ def, f, set }: { def: CatalogItem; f: { days: string; li
       {def.filters.includes('days') && (
         <label className="grid gap-1 text-xs text-stone-500">
           {t('range.days')}
-          <Input dir="ltr" inputMode="numeric" className="w-24" placeholder={def.key === 'inventory.expiring' ? '60' : '90'} value={f.days} onChange={(e) => set({ days: e.target.value.replace(/\D/g, '') })} />
+          <Input dir="ltr" inputMode="numeric" className="w-24" placeholder={def.key === 'inventory.expiring' || def.key === 'customers.inactive' ? '60' : '90'} value={f.days} onChange={(e) => set({ days: e.target.value.replace(/\D/g, '') })} />
         </label>
       )}
       {def.filters.includes('limit') && (

@@ -289,14 +289,14 @@ export function SupplierDetailPage() {
         ))}
       </div>
 
-      <div className="flex gap-1 border-b border-stone-200">
+      <div className="flex gap-1 overflow-x-auto border-b border-stone-200">
         {(['statement', 'invoices', 'payments'] as const)
           .filter((k) => k === 'invoices' || can('suppliers.manage'))
           .map((k) => (
             <button
               key={k}
               onClick={() => setTab(k)}
-              className={cn('-mb-px border-b-2 px-4 py-2 text-sm', tab === k ? 'border-gold font-semibold' : 'border-transparent text-stone-500 hover:text-ink')}
+              className={cn('-mb-px shrink-0 whitespace-nowrap border-b-2 px-4 py-2 text-sm', tab === k ? 'border-gold font-semibold' : 'border-transparent text-stone-500 hover:text-ink')}
             >
               {t(`suppliers.${k}`)}
             </button>

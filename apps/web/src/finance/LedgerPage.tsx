@@ -71,7 +71,7 @@ export function LedgerPage() {
         {tabs
           .filter((x) => x.show)
           .map((x) => (
-            <button key={x.key} onClick={() => setTab(x.key)} className={cn('-mb-px border-b-2 px-4 py-2 text-sm', tab === x.key ? 'border-gold font-semibold' : 'border-transparent text-stone-500 hover:text-ink')}>
+            <button key={x.key} onClick={() => setTab(x.key)} className={cn('-mb-px shrink-0 whitespace-nowrap border-b-2 px-4 py-2 text-sm', tab === x.key ? 'border-gold font-semibold' : 'border-transparent text-stone-500 hover:text-ink')}>
               {t(`ledger.${x.key}`)}
             </button>
           ))}

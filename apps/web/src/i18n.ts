@@ -88,6 +88,7 @@ const arBase = {
     changePassword: 'تغيير كلمة المرور',
     logout: 'تسجيل الخروج',
     collapse: 'طي القائمة (Ctrl+B)',
+    menu: 'القائمة',
     administration: 'الإدارة',
   },
   auth: {
@@ -310,6 +311,7 @@ const enBase = {
     changePassword: 'Change password',
     logout: 'Sign out',
     collapse: 'Collapse menu (Ctrl+B)',
+    menu: 'Menu',
     administration: 'Administration',
   },
   auth: {

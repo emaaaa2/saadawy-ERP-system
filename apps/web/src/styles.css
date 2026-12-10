@@ -141,3 +141,13 @@ aside::-webkit-scrollbar-thumb:hover,
 aside *::-webkit-scrollbar-thumb:hover {
   background-color: rgb(251 244 235 / 0.5);
 }
+
+/*
+ * Small screens: a grid column grows to fit its widest child (a table, a row of tabs), which pushed whole pages
+ * wider than the phone. Grid children may shrink, so wide tables scroll inside their own box instead.
+ */
+@layer base {
+  .grid > * {
+    min-width: 0;
+  }
+}

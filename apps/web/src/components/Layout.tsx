@@ -20,6 +20,8 @@ import {
   LayoutDashboard,
   Package,
   Languages,
+  Menu,
+  X,
   LogOut,
   Moon,
   MonitorSmartphone,
@@ -38,9 +40,9 @@ import {
   RefreshCw,
   DatabaseBackup,
 } from 'lucide-react';
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { NavLink, Outlet, useNavigate } from 'react-router';
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import { api, type HealthResponse } from '@/api';
 import { useAuth } from '@/auth/auth';
 import { Button } from '@/components/ui/button';
@@ -86,7 +88,17 @@ export function Layout() {
   const { me, can, logout } = useAuth();
   const prefs = usePrefs();
   const navigate = useNavigate();
-  const collapsed = prefs.sidebarCollapsed;
+  const location = useLocation();
+  // Phones and small tablets: the sidebar is a drawer opened from the header, closed after every navigation.
+  const [drawer, setDrawer] = useState(false);
+  useEffect(() => setDrawer(false), [location.pathname]);
+  useEffect(() => {
+    const wide = window.matchMedia('(min-width: 768px)');
+    const close = () => wide.matches && setDrawer(false);
+    wide.addEventListener('change', close);
+    return () => wide.removeEventListener('change', close);
+  }, []);
+  const collapsed = prefs.sidebarCollapsed && !drawer;
 
   // Keyboard shortcut (R04): Ctrl+B toggles the sidebar.
   useEffect(() => {
@@ -167,12 +179,19 @@ export function Layout() {
 
   return (
     <div className="flex h-full">
+      {drawer && <div className="fixed inset-0 z-40 bg-black/40 md:hidden" onClick={() => setDrawer(false)} aria-hidden />}
       <aside
         className={cn(
-          'flex shrink-0 flex-col bg-[#2f3d35] text-beige transition-[width] duration-200 dark:bg-surface dark:border-e dark:border-stone-200',
-          collapsed ? 'w-16' : 'w-60',
+          'shrink-0 flex-col bg-[#2f3d35] text-beige transition-[width] duration-200 dark:bg-surface dark:border-e dark:border-stone-200',
+          drawer ? 'fixed inset-y-0 start-0 z-50 flex w-64 max-w-[85vw] shadow-xl' : 'hidden md:flex',
+          collapsed ? 'w-16' : 'md:w-60',
         )}
       >
+        {drawer && (
+          <button onClick={() => setDrawer(false)} title={t('common.close')} aria-label={t('common.close')} className="absolute end-2 top-2 rounded-md p-1.5 text-beige/70 hover:text-beige md:hidden [&_svg]:size-5">
+            <X />
+          </button>
+        )}
         {/* Brand: same logo files as the Saadawy Store website (beige on the dark sidebar). */}
         <div className={cn('flex items-center justify-center border-b border-white/10', collapsed ? 'h-14 px-0' : 'h-24 px-4')}>
           {collapsed ? (
@@ -236,16 +255,21 @@ export function Layout() {
         <button
           onClick={prefs.toggleSidebar}
           title={t('nav.collapse')}
-          className="flex h-10 items-center justify-center border-t border-white/10 text-beige/70 hover:text-beige [&_svg]:size-4"
+          className="hidden h-10 items-center justify-center border-t border-white/10 text-beige/70 hover:text-beige md:flex [&_svg]:size-4"
         >
           {collapsed === (i18n.dir() === 'rtl') ? <PanelLeftOpen /> : <PanelLeftClose />}
         </button>
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-stone-200 bg-surface px-4">
-          <div className="min-w-0 truncate text-sm text-stone-500">{me?.branches.map((b) => b.nameAr).join('، ')}</div>
-          <div className="flex items-center gap-2">
+        <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-stone-200 bg-surface px-2 sm:gap-3 sm:px-4">
+          <div className="flex min-w-0 items-center gap-1">
+            <Button variant="ghost" size="icon" className="shrink-0 md:hidden" onClick={() => setDrawer(true)} title={t('nav.menu')} aria-label={t('nav.menu')}>
+              <Menu />
+            </Button>
+            <div className="min-w-0 truncate text-sm text-stone-500">{me?.branches.map((b) => b.nameAr).join('، ')}</div>
+          </div>
+          <div className="flex shrink-0 items-center gap-1 sm:gap-2">
             <ConnectionPill />
             <NotificationBell />
             <Button variant="ghost" size="icon" onClick={prefs.toggleTheme} title={prefs.theme === 'dark' ? t('themeLight') : t('themeDark')}>
@@ -253,7 +277,7 @@ export function Layout() {
             </Button>
             <Button variant="ghost" size="sm" onClick={prefs.toggleLocale}>
               <Languages />
-              {t('language')}
+              <span className="hidden sm:inline">{t('language')}</span>
             </Button>
             <DropdownMenu.Root dir={i18n.dir()}>
               <DropdownMenu.Trigger asChild>
@@ -290,7 +314,7 @@ export function Layout() {
             </DropdownMenu.Root>
           </div>
         </header>
-        <main className="flex-1 overflow-y-auto p-4 md:p-6">
+        <main className="min-w-0 flex-1 overflow-y-auto p-3 sm:p-4 md:p-6">
           <Outlet />
         </main>
       </div>
@@ -300,12 +324,13 @@ export function Layout() {
 
 export function PageHeader({ title, subtitle, actions }: { title: string; subtitle?: string; actions?: ReactNode }) {
   return (
-    <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
-      <div>
-        <h1 className="text-2xl font-semibold">{title}</h1>
+    <div className="mb-4 flex flex-wrap items-end justify-between gap-3 sm:mb-6">
+      <div className="min-w-0">
+        <h1 className="text-xl font-semibold break-words sm:text-2xl">{title}</h1>
         {subtitle && <p className="mt-1 text-sm text-stone-500">{subtitle}</p>}
       </div>
-      {actions}
+      {/* Buttons wrap onto a new line on narrow screens instead of pushing the page wider. */}
+      {actions && <div className="flex max-w-full flex-wrap gap-2 [&>div]:flex-wrap">{actions}</div>}
     </div>
   );
 }
