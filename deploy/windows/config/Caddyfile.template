@@ -25,12 +25,16 @@ https://__HOST__, https://__IP__ {
 	handle /api/* {
 		reverse_proxy 127.0.0.1:__PORT__
 	}
+	# Hashed build files: cached for good. A missing one is a real 404 (never index.html, which would then be
+	# cached forever under that name); the app reloads itself to pick up the new build.
+	handle /assets/* {
+		root * "__INSTALL__/app/web"
+		header Cache-Control "public, max-age=31536000, immutable"
+		file_server
+	}
 	handle {
 		root * "__INSTALL__/app/web"
-		@assets path /assets/*
-		header @assets Cache-Control "public, max-age=31536000, immutable"
-		@page not path /assets/*
-		header @page Cache-Control "no-cache"
+		header Cache-Control "no-cache"
 		try_files {path} /index.html
 		file_server
 	}

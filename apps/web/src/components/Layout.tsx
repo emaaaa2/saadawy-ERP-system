@@ -40,7 +40,7 @@ import {
   RefreshCw,
   DatabaseBackup,
 } from 'lucide-react';
-import { useEffect, useState, type ReactNode } from 'react';
+import { Suspense, useEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import { api, type HealthResponse } from '@/api';
@@ -315,7 +315,9 @@ export function Layout() {
           </div>
         </header>
         <main className="min-w-0 flex-1 overflow-y-auto p-3 sm:p-4 md:p-6">
-          <Outlet />
+          <Suspense fallback={<div className="grid h-40 place-items-center text-sm text-stone-500">{t('common.loading')}</div>}>
+            <Outlet />
+          </Suspense>
         </main>
       </div>
     </div>

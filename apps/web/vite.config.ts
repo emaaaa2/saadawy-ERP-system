@@ -13,6 +13,19 @@ export default defineConfig({
       '@saadawy/shared': fileURLToPath(new URL('../../packages/shared/src/index.ts', import.meta.url)),
     },
   },
+  build: {
+    rollupOptions: {
+      output: {
+        // Libraries change far less often than the app: a separate file stays cached across releases.
+        manualChunks(id) {
+          // Only libraries every page needs; the rest (e.g. barcodes) stay with the pages that use them.
+          if (/node_modules[\\/](react|react-dom|scheduler|react-router)[\\/]/.test(id)) return 'react';
+          if (/node_modules[\\/](@tanstack|i18next|react-i18next|decimal\.js|sonner|@radix-ui|@floating-ui|tailwind-merge|clsx|lucide-react)[\\/]/.test(id)) return 'vendor';
+          return undefined;
+        },
+      },
+    },
+  },
   server: {
     host: true,
     port: 5173,

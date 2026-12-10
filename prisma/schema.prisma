@@ -615,6 +615,7 @@ model ProductImage {
 
   product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
 
+  @@index([productId])
   @@map("product_images")
 }
 
@@ -822,6 +823,7 @@ model CustomerAddress {
 
   customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
 
+  @@index([customerId])
   @@map("customer_addresses")
 }
 
@@ -907,6 +909,7 @@ model PurchaseInvoice {
   payments SupplierPayment[]
 
   @@index([supplierId, purchaseDate])
+  @@index([purchaseDate])
   @@map("purchase_invoices")
 }
 
@@ -934,6 +937,8 @@ model PurchaseItem {
   purchase PurchaseInvoice @relation(fields: [purchaseId], references: [id])
   variant  ProductVariant  @relation(fields: [variantId], references: [id])
 
+  @@index([purchaseId])
+  @@index([variantId])
   @@map("purchase_items")
 }
 
@@ -949,6 +954,7 @@ model PurchaseReceipt {
 
   purchase PurchaseInvoice @relation(fields: [purchaseId], references: [id])
 
+  @@index([purchaseId])
   @@map("purchase_receipts")
 }
 
@@ -965,6 +971,7 @@ model PurchaseReturn {
 
   purchase PurchaseInvoice @relation(fields: [purchaseId], references: [id])
 
+  @@index([purchaseId])
   @@map("purchase_returns")
 }
 
@@ -1041,6 +1048,7 @@ model SalesInvoice {
   @@index([customerId])
   @@index([salespersonId, postedAt])
   @@index([customerPhone])
+  @@index([shiftId])
   @@map("sales_invoices")
 }
 
@@ -1087,6 +1095,8 @@ model Payment {
 
   @@index([invoiceId])
   @@index([orderId])
+  @@index([methodId])
+  @@index([financialAccountId])
   @@map("payments")
 }
 
@@ -1117,6 +1127,7 @@ model Return {
   items   ReturnItem[]
 
   @@index([invoiceId])
+  @@index([createdAt])
   @@map("returns")
 }
 
@@ -1134,6 +1145,9 @@ model ReturnItem {
   salesItem SalesItem      @relation(fields: [salesItemId], references: [id])
   variant   ProductVariant @relation(fields: [variantId], references: [id])
 
+  @@index([returnId])
+  @@index([salesItemId])
+  @@index([variantId])
   @@map("return_items")
 }
 
@@ -1232,6 +1246,8 @@ model ShippingOrder {
   @@index([status, createdAt])
   @@index([collectionStatus])
   @@index([phone])
+  @@index([customerId])
+  @@index([shippingCompanyId])
   @@map("shipping_orders")
 }
 
@@ -1252,6 +1268,8 @@ model ShippingOrderItem {
   order   ShippingOrder  @relation(fields: [orderId], references: [id])
   variant ProductVariant @relation(fields: [variantId], references: [id])
 
+  @@index([orderId])
+  @@index([variantId])
   @@map("shipping_order_items")
 }
 
@@ -1375,6 +1393,7 @@ model FinancialTransaction {
 
   @@index([accountId, createdAt])
   @@index([refType, refId])
+  @@index([journalEntryId])
   @@map("financial_transactions")
 }
 
@@ -1436,6 +1455,7 @@ model JournalLine {
   @@index([ledgerAccountId])
   @@index([supplierId])
   @@index([shippingCompanyId])
+  @@index([entryId])
   @@map("journal_lines")
 }
 
@@ -1585,6 +1605,7 @@ model Attendance {
   employee Employee @relation(fields: [employeeId], references: [id])
 
   @@unique([employeeId, workDate])
+  @@index([workDate])
   @@map("attendance")
 }
 
@@ -1648,6 +1669,7 @@ model PayrollLine {
   employee Employee   @relation(fields: [employeeId], references: [id])
 
   @@unique([runId, employeeId])
+  @@index([employeeId])
   @@map("payroll_lines")
 }
 

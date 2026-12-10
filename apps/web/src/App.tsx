@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router';
@@ -7,36 +8,67 @@ import { useAuth } from './auth/auth';
 import { Layout } from './components/Layout';
 import { ChangePasswordPage, LoginPage, SetupPage } from './pages/AuthPages';
 import { HomePage } from './pages/HomePage';
-import { RolesPage } from './pages/RolesPage';
-import { AuditPage, MySessionsPage } from './pages/SessionsAuditPages';
-import { UsersPage } from './pages/UsersPage';
-import { BarcodePrintPage } from './catalog/BarcodePrintPage';
-import { ProductDetailPage } from './catalog/ProductDetailPage';
-import { ProductFormPage } from './catalog/ProductFormPage';
-import { ProductsPage } from './catalog/ProductsPage';
-import { TaxonomyPage } from './catalog/TaxonomyPage';
-import { InventoryPage } from './inventory/InventoryPage';
-import { StocktakeDetailPage, StocktakesPage } from './inventory/StocktakePages';
-import { CustomerDetailPage, CustomersPage } from './customers/CustomersPages';
-import { ExpensesPage } from './finance/ExpensesPage';
-import { CarriersPage } from './shipping/CarriersPage';
-import { AttendancePage } from './hr/AttendancePage';
-import { EmployeeDetailPage, EmployeesPage } from './hr/EmployeesPages';
-import { PayrollPage, PayrollRunPage } from './hr/PayrollPages';
-import { ReportPage, ReportsCenterPage } from './reports/ReportsPages';
-import { NotificationRulesPage, NotificationsPage } from './notifications/NotificationsPages';
-import { SettingsPage } from './settings/SettingsPage';
-import { SyncPage } from './sync/SyncPage';
-import { BackupPage } from './backup/BackupPage';
-import { OrderDetailPage, OrderFormPage, OrdersPage } from './shipping/OrdersPages';
-import { LedgerPage } from './finance/LedgerPage';
-import { TreasuryPage } from './finance/TreasuryPage';
-import { PurchaseDetailPage, PurchaseFormPage, PurchasesPage } from './purchasing/PurchasesPages';
-import { SupplierDetailPage, SuppliersPage } from './purchasing/SuppliersPages';
-import { InvoiceDetailPage, InvoicesPage } from './pos/InvoicesPages';
-import { PosPage } from './pos/PosPage';
-import { ShiftsPage } from './pos/ShiftsPage';
+import { page, prefetchPages } from './lazyPage';
 import { usePrefs } from './prefs';
+
+// Every page below is its own chunk, fetched the first time it is opened (or while the app is idle).
+const pos = () => import('./pos/PosPage');
+const PosPage = page(pos, 'PosPage');
+const RolesPage = page(() => import('./pages/RolesPage'), 'RolesPage');
+const sessionsAudit = () => import('./pages/SessionsAuditPages');
+const AuditPage = page(sessionsAudit, 'AuditPage');
+const MySessionsPage = page(sessionsAudit, 'MySessionsPage');
+const UsersPage = page(() => import('./pages/UsersPage'), 'UsersPage');
+const BarcodePrintPage = page(() => import('./catalog/BarcodePrintPage'), 'BarcodePrintPage');
+const ProductDetailPage = page(() => import('./catalog/ProductDetailPage'), 'ProductDetailPage');
+const ProductFormPage = page(() => import('./catalog/ProductFormPage'), 'ProductFormPage');
+const ProductsPage = page(() => import('./catalog/ProductsPage'), 'ProductsPage');
+const TaxonomyPage = page(() => import('./catalog/TaxonomyPage'), 'TaxonomyPage');
+const InventoryPage = page(() => import('./inventory/InventoryPage'), 'InventoryPage');
+const stocktakes = () => import('./inventory/StocktakePages');
+const StocktakesPage = page(stocktakes, 'StocktakesPage');
+const StocktakeDetailPage = page(stocktakes, 'StocktakeDetailPage');
+const customers = () => import('./customers/CustomersPages');
+const CustomersPage = page(customers, 'CustomersPage');
+const CustomerDetailPage = page(customers, 'CustomerDetailPage');
+const ExpensesPage = page(() => import('./finance/ExpensesPage'), 'ExpensesPage');
+const CarriersPage = page(() => import('./shipping/CarriersPage'), 'CarriersPage');
+const AttendancePage = page(() => import('./hr/AttendancePage'), 'AttendancePage');
+const employees = () => import('./hr/EmployeesPages');
+const EmployeesPage = page(employees, 'EmployeesPage');
+const EmployeeDetailPage = page(employees, 'EmployeeDetailPage');
+const payroll = () => import('./hr/PayrollPages');
+const PayrollPage = page(payroll, 'PayrollPage');
+const PayrollRunPage = page(payroll, 'PayrollRunPage');
+const reports = () => import('./reports/ReportsPages');
+const ReportsCenterPage = page(reports, 'ReportsCenterPage');
+const ReportPage = page(reports, 'ReportPage');
+const notifications = () => import('./notifications/NotificationsPages');
+const NotificationsPage = page(notifications, 'NotificationsPage');
+const NotificationRulesPage = page(notifications, 'NotificationRulesPage');
+const SettingsPage = page(() => import('./settings/SettingsPage'), 'SettingsPage');
+const SyncPage = page(() => import('./sync/SyncPage'), 'SyncPage');
+const BackupPage = page(() => import('./backup/BackupPage'), 'BackupPage');
+const orders = () => import('./shipping/OrdersPages');
+const OrdersPage = page(orders, 'OrdersPage');
+const OrderFormPage = page(orders, 'OrderFormPage');
+const OrderDetailPage = page(orders, 'OrderDetailPage');
+const LedgerPage = page(() => import('./finance/LedgerPage'), 'LedgerPage');
+const TreasuryPage = page(() => import('./finance/TreasuryPage'), 'TreasuryPage');
+const purchases = () => import('./purchasing/PurchasesPages');
+const PurchasesPage = page(purchases, 'PurchasesPage');
+const PurchaseFormPage = page(purchases, 'PurchaseFormPage');
+const PurchaseDetailPage = page(purchases, 'PurchaseDetailPage');
+const suppliers = () => import('./purchasing/SuppliersPages');
+const SuppliersPage = page(suppliers, 'SuppliersPage');
+const SupplierDetailPage = page(suppliers, 'SupplierDetailPage');
+const invoices = () => import('./pos/InvoicesPages');
+const InvoicesPage = page(invoices, 'InvoicesPage');
+const InvoiceDetailPage = page(invoices, 'InvoiceDetailPage');
+const ShiftsPage = page(() => import('./pos/ShiftsPage'), 'ShiftsPage');
+
+// The till comes first so a cashier never waits on it.
+const PREFETCH = [pos, invoices, () => import('./catalog/ProductsPage'), customers, () => import('./inventory/InventoryPage'), reports];
 
 function Splash({ text }: { text: string }) {
   return <div className="grid h-full place-items-center text-sm text-stone-500">{text}</div>;
@@ -57,6 +89,10 @@ function Gate() {
     staleTime: Infinity,
     retry: 2,
   });
+  const signedIn = !!me && !me.user.mustChangePassword;
+  useEffect(() => {
+    if (signedIn) prefetchPages(PREFETCH);
+  }, [signedIn]);
 
   if (setup.isPending || loading) return <Splash text={t('common.loading')} />;
   if (setup.isError) return <Splash text={`${t('server')}: ${t('offline')}`} />;
