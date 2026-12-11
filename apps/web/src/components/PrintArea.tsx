@@ -30,6 +30,20 @@ export function PrintArea({ size, margin = '10mm', children }: { size: string; m
   );
 }
 
+/**
+ * window.print() once what is about to print has loaded: the logo and fonts. With silent printing (kiosk-printing on
+ * the till) nothing waits for them otherwise, so the first receipt could come out without its logo.
+ */
+export async function printWhenReady(timeoutMs = 2000) {
+  const images = [...document.querySelectorAll<HTMLImageElement>('#print-area img, #receipt-print-area img')];
+  const ready = Promise.all([
+    document.fonts?.ready,
+    ...images.map((img) => (img.complete ? undefined : img.decode().catch(() => undefined))),
+  ]);
+  await Promise.race([ready, new Promise((r) => setTimeout(r, timeoutMs))]);
+  window.print();
+}
+
 export interface CompanyInfo {
   nameAr: string;
   nameEn: string | null;

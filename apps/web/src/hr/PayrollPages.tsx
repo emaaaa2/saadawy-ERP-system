@@ -1,3 +1,4 @@
+import { printWhenReady } from '@/components/PrintArea';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, ArrowRight, Banknote, CheckCircle2, Plus, Printer, RefreshCw, Settings2, Trash2 } from 'lucide-react';
 import { useState } from 'react';
@@ -860,7 +861,7 @@ function PayslipDialog({ run, line, onClose }: { run: PayrollRun; line: PayrollL
           <Button variant="outline" onClick={onClose}>
             {t('common.close')}
           </Button>
-          <Button onClick={() => window.print()}>
+          <Button onClick={() => void printWhenReady()}>
             <Printer />
             {t('payroll.print')}
           </Button>

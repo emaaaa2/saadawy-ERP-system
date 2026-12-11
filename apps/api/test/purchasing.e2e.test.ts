@@ -72,6 +72,12 @@ describe('suppliers & purchasing', () => {
       await expectBooksReconcile();
     });
 
+    it('lists suppliers when there are none yet, and when a search matches nothing', async () => {
+      const empty = await owner.get('/suppliers');
+      expect(empty.status, JSON.stringify(empty.body)).toBe(200);
+      expect(empty.body).toEqual([]);
+    });
+
     it('creates suppliers with opening balances and refuses duplicate phones', async () => {
       const s = await owner.post('/suppliers', { name: 'شركة الجمال', phone: '01011112222', paymentTermsDays: 30, openingBalance: '1000' });
       expect(s.status, JSON.stringify(s.body)).toBe(201);
@@ -83,6 +89,9 @@ describe('suppliers & purchasing', () => {
       const s2 = await owner.post('/suppliers', { name: 'مورد مدين', openingBalance: '-200' });
       expect(s2.body.balance).toBe('-200.00');
       ids.s2 = s2.body.id;
+      const none = await owner.get('/suppliers?q=' + encodeURIComponent('مفيش مورد بالاسم ده'));
+      expect(none.status, JSON.stringify(none.body)).toBe(200);
+      expect(none.body).toEqual([]);
     });
   });
 

@@ -24,6 +24,8 @@ export class SuppliersService {
 
   /** Supplier balances from the ledger: + = we owe the supplier, − = supplier owes us / advance paid. */
   async balances(ids?: string[]) {
+    // No suppliers (empty list, or a search with no match): nothing to look up, and IN () is not valid SQL.
+    if (ids && ids.length === 0) return new Map<string, Prisma.Decimal>();
     const rows = await this.prisma.$queryRaw<{ supplierId: string; balance: Prisma.Decimal }[]>`
       SELECT l."supplierId", SUM(l.credit - l.debit) AS balance
       FROM journal_lines l JOIN ledger_accounts a ON a.id = l."ledgerAccountId"

@@ -1,3 +1,4 @@
+import { printWhenReady } from '@/components/PrintArea';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Banknote, CreditCard, IdCard, Minus, PauseCircle, Plus, Printer, RotateCcw, Smartphone, Trash2, UserRound, Wallet, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -672,7 +673,7 @@ function SoldDialog({ invoice, onNew }: { invoice: Invoice; onNew: () => void })
   const rules = usePosRules();
   const print = async () => {
     await api.post(`/invoices/${invoice.id}/printed`).catch(() => undefined);
-    window.print();
+    void printWhenReady();
   };
   // POS settings: print by itself once the receipt is on screen.
   const autoPrinted = useRef(false);

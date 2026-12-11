@@ -1,3 +1,4 @@
+import { printWhenReady } from '@/components/PrintArea';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Ban, Printer, Undo2, X } from 'lucide-react';
 import { useMemo, useState } from 'react';
@@ -151,7 +152,7 @@ export function InvoiceDetailPage() {
   const reprint = async () => {
     await api.post(`/invoices/${id}/printed`).catch(() => undefined);
     void qc.invalidateQueries({ queryKey: ['invoice', id] });
-    window.print();
+    void printWhenReady();
   };
   if (!q.data) return <p className="p-6 text-sm text-stone-500">{t('common.loading')}</p>;
   const inv = q.data;

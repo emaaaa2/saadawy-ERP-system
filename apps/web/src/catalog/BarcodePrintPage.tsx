@@ -1,3 +1,4 @@
+import { printWhenReady } from '@/components/PrintArea';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import JsBarcode from 'jsbarcode';
 import { Eye, Printer, Settings2, Trash2 } from 'lucide-react';
@@ -255,7 +256,7 @@ export function BarcodePrintPage() {
               <Eye />
               {t('labels.preview')}
             </Button>
-            <Button disabled={!queue.length || !s} onClick={() => window.print()}>
+            <Button disabled={!queue.length || !s} onClick={() => void printWhenReady()}>
               <Printer />
               {t('labels.print')}
             </Button>
@@ -334,7 +335,7 @@ export function BarcodePrintPage() {
               )}
             </div>
             <DialogFooter>
-              <Button onClick={() => window.print()}>
+              <Button onClick={() => void printWhenReady()}>
                 <Printer />
                 {t('labels.print')}
               </Button>
