@@ -201,6 +201,12 @@ function Till({ current }: { current: Current & { shift: ShiftSummary } }) {
   const [customer, setCustomer] = useState<CustomerRef | null>(null);
   // Kept across sales: the same salesperson usually serves several customers in a row.
   const [salespersonId, setSalespersonId] = useState('');
+  // Shown while selling, like the old system; refreshed often so another till's sale moves it on.
+  const nextNumber = useQuery({
+    queryKey: ['pos', 'next-number'],
+    queryFn: ({ signal }) => api.get<{ number: string }>('/pos/next-number', signal),
+    refetchInterval: 3000,
+  });
   const salespeople = useQuery({ queryKey: ['pos', 'salespeople'], queryFn: ({ signal }) => api.get<{ id: string; code: number; name: string }[]>('/pos/salespeople', signal), staleTime: 5 * 60_000 });
   const [heldId, setHeldId] = useState<string | null>(null);
   const [dialog, setDialog] = useState<'pay' | 'held' | 'clear' | 'customer' | null>(null);
@@ -271,6 +277,9 @@ function Till({ current }: { current: Current & { shift: ShiftSummary } }) {
       if (e.key === 'F2') {
         e.preventDefault();
         document.getElementById('pos-scan')?.focus();
+      } else if (e.key === 'F3') {
+        e.preventDefault();
+        document.getElementById('pos-name')?.focus();
       } else if (e.key === 'F4' && lines.length) {
         e.preventDefault();
         setDialog('pay');
@@ -298,6 +307,12 @@ function Till({ current }: { current: Current & { shift: ShiftSummary } }) {
               {current.device.code} · {current.shift.number}
             </Badge>
             <span className="text-stone-500">{current.device.branchName}</span>
+            <span className="inline-flex items-center gap-1.5 rounded-md border border-stone-300 bg-tint/30 px-2 py-0.5" title={t('pos.invoiceNoHint')}>
+              <span className="text-xs text-stone-500">{t('pos.invoiceNo')}</span>
+              <span className="font-semibold tabular" dir="ltr" data-testid="pos-next-number">
+                {nextNumber.data?.number ?? '…'}
+              </span>
+            </span>
           </div>
           <div className="flex items-center gap-2">
             <span className="hidden text-xs text-stone-400 xl:inline">{t('pos.shortcuts')}</span>
@@ -306,7 +321,10 @@ function Till({ current }: { current: Current & { shift: ShiftSummary } }) {
             </Button>
           </div>
         </div>
-        <ProductPicker inputId="pos-scan" autoFocus large onPick={add} placeholder={t('pos.scan')} />
+        <div className="grid gap-2 sm:grid-cols-[2fr_3fr]">
+          <ProductPicker inputId="pos-scan" mode="code" autoFocus large onPick={add} placeholder={t('pos.scanCode')} />
+          <ProductPicker inputId="pos-name" mode="name" large onPick={add} placeholder={t('pos.searchName')} />
+        </div>
         <div className="min-h-0 flex-1 overflow-y-auto rounded-xl border border-stone-200 bg-surface">
           {lines.length === 0 ? (
             <p className="grid h-full place-items-center p-10 text-stone-400">{t('pos.empty')}</p>
@@ -478,6 +496,7 @@ function Till({ current }: { current: Current & { shift: ShiftSummary } }) {
             setSold(inv);
             void qc.invalidateQueries({ queryKey: ['pos-current'] });
             void qc.invalidateQueries({ queryKey: ['held'] });
+            void qc.invalidateQueries({ queryKey: ['pos', 'next-number'] });
           }}
         />
       )}

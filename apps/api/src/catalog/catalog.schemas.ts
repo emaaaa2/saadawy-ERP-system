@@ -157,7 +157,9 @@ export const listProductsSchema = z.object({
   stock: z.enum(['OUT', 'LOW', 'OK']).optional(),
   expiry: z.enum(['EXPIRED', 'SOON', 'OK']).optional(),
   attribute: z.string().trim().max(60).optional(),
-  sort: z.enum(['code', '-code', 'name', 'stock', '-stock', '-updated']).default('-code'),
+  // Quick filters for tidying the catalogue: no original barcode, no purchase cost (needs products.view_cost), no photo, with colours.
+  flag: z.enum(['NO_BARCODE', 'NO_COST', 'NO_IMAGE', 'VARIANTS']).optional(),
+  sort: z.enum(['code', '-code', 'name', 'stock', '-stock', 'price', '-price', '-updated']).default('-code'),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(200).default(25),
 });

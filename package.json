@@ -27,6 +27,7 @@
     "db:reset-dev": "node scripts/reset-dev-db.mjs",
     "website:pull": "node scripts/website-pull.mjs",
     "import:website": "npm run build -w @saadawy/api && node apps/api/dist/system/import-website.js",
+    "import:old-system": "npm run build -w @saadawy/api && node apps/api/dist/system/import-old-system.js",
     "test:e2e": "node tests/e2e/run.mjs",
     "test:load": "node tests/load/load.mjs",
     "test:crash": "node tests/load/crash.mjs",

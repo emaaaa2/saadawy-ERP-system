@@ -201,6 +201,28 @@ describe('catalog & inventory', () => {
       expect(paged.body.items.map((i: { code: number }) => i.code)).toEqual([1002, 1003]);
     });
 
+    it('has quick filters (no original barcode, no cost, no photo, colours) and sorts by price', async () => {
+      type Item = { code: number; hasVariants: boolean; images: unknown[]; variants: { salePrice: string; avgCost?: string; barcodes: { kind: string }[] }[] };
+      const all = (await owner.get('/products?pageSize=50')).body.items as Item[];
+      const codes = (items: Item[]) => items.map((i) => i.code).sort();
+      const flag = async (f: string, client = owner) => (await client.get(`/products?pageSize=50&flag=${f}`)).body.items as Item[];
+
+      expect(codes(await flag('NO_BARCODE'))).toEqual(codes(all.filter((p) => !p.variants.some((v) => v.barcodes.some((b) => b.kind !== 'INTERNAL')))));
+      expect(codes(await flag('NO_BARCODE'))).not.toContain(1000);
+      expect(codes(await flag('VARIANTS'))).toEqual(codes(all.filter((p) => p.hasVariants)));
+      expect(codes(await flag('NO_IMAGE'))).toEqual(codes(all.filter((p) => p.images.length === 0)));
+      expect(codes(await flag('NO_COST'))).toEqual(codes(all.filter((p) => p.variants.some((v) => Number(v.avgCost) === 0))));
+      // Without products.view_cost the cost filter is ignored: it must not reveal which items cost nothing.
+      const viewer = await userWith('flag-viewer', ['products.view']);
+      expect((await flag('NO_COST', viewer)).length).toBe(all.length);
+      expect((await owner.get('/products?flag=OTHER')).status).toBe(422);
+
+      const cheap = ((await owner.get('/products?sort=price')).body.items as Item[]).map((p) => Number(p.variants[0]!.salePrice));
+      expect(cheap.length).toBeGreaterThan(1);
+      const dear = ((await owner.get('/products?sort=-price')).body.items as Item[]).map((p) => p.code);
+      expect(dear).toEqual(((await owner.get('/products?sort=price')).body.items as Item[]).map((p) => p.code).reverse());
+    });
+
     it('cannot archive a product that still has stock; the internal barcode cannot be removed', async () => {
       expect((await owner.post(`/products/${ids.p1}/archive`)).status).toBe(409);
       const p = (await owner.get(`/products/${ids.p1}`)).body;

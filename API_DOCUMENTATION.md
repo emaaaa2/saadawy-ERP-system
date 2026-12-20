@@ -164,7 +164,7 @@ X-CSRF-Token: …
 
 | Method | Path | الصلاحية | ملاحظات |
 |---|---|---|---|
-| GET | `/products?q=&categoryId=&brandId=&status=&published=&stock=OUT\|LOW\|OK&expiry=EXPIRED\|SOON\|OK&attribute=&sort=&page=&pageSize=` | `products.view` | `q` يطابق الاسم أو الكود أو أي باركود |
+| GET | `/products?q=&categoryId=&brandId=&status=&published=&stock=OUT\|LOW\|OK&expiry=EXPIRED\|SOON\|OK&attribute=&flag=NO_BARCODE\|NO_COST\|NO_IMAGE\|VARIANTS&sort=code\|-code\|name\|stock\|-stock\|price\|-price\|-updated&page=&pageSize=` | `products.view` | `q` يطابق الاسم أو الكود أو أي باركود. `flag=NO_COST` بيتجاهل من غير `products.view_cost` |
 | GET | `/products/lookup?barcode=` | `products.view` | يرجع `{product, variant}` |
 | GET / POST / PATCH | `/products`, `/products/:id` | view / create / update | PATCH يتطلب `version`؛ تغيير السعر يتطلب `products.change_price` |
 | POST | `/products/bulk-update` | `products.update` | أسعار بنسبة/مبلغ/ثابت + نوع/براند/حالة/نشر |
@@ -377,6 +377,7 @@ X-CSRF-Token: …
 |---|---|---|
 | POST / PATCH | `/users`، `/users/:id` | `employeeId` (uuid أو `null` لإلغاء الربط). `EMPLOYEE_LINKED` 409 لو الموظف مربوط بحساب تاني، و`VALIDATION_FAILED` 422 لو الموظف خدمته انتهت. الرد فيه `employee: {id, code, name, status} \| null` |
 | GET | `/users/employee-options` | `users.manage`: الموظفين اللي خدمتهم ما انتهتش `{id, code, name, jobTitle, branch, linkedUser}`، من غير مرتبات |
+| GET | `/pos/next-number` | `sales.invoice.create` + `X-Device-Id`: `{number}` رقم الفاتورة الجاية في فرع الجهاز، للعرض بس (ما بيحجزش رقم). الرقم الحقيقي بيتاخد لحظة الحفظ من عداد الفرع |
 | GET | `/pos/salespeople` | `sales.invoice.create` + `X-Device-Id`: الموظفين الشغالين في فرع الجهاز `{id, code, name}` |
 | POST | `/pos/invoices` | `salespersonId` اختياري، ولازم يبقى موظف شغال في فرع الجهاز وإلا `SALESPERSON_INVALID` 422. من غيره، البائع بيبقى الموظف المربوط بالمستخدم |
 | GET | `/invoices/:id` | فيه `salespersonName` |

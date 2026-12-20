@@ -98,9 +98,15 @@ describe('point of sale', () => {
 
   describe('selling', () => {
     it('posts a sale in one go: number, stock, cost, cash with change, journal', async () => {
+      // The till shows the coming number while selling; asking for it reserves nothing.
+      const next = () => owner.get('/pos/next-number').set('X-Device-Id', deviceId);
+      expect((await next()).body.number).toBe('INV-01-000001');
+      expect((await next()).body.number).toBe('INV-01-000001');
+      expect((await owner.get('/pos/next-number')).status).toBe(428);
       const r = await at(owner).sell({ lines: [{ variantId: v.a, quantity: 2 }], payments: [cash('250')] });
       expect(r.status, JSON.stringify(r.body)).toBe(201);
       expect(r.body.number).toBe('INV-01-000001');
+      expect((await next()).body.number).toBe('INV-01-000002');
       expect(r.body.grandTotal).toBe('200');
       expect(r.body.changeDue).toBe('50');
       expect(r.body.costTotal).toBe('100');
@@ -151,6 +157,9 @@ describe('point of sale', () => {
       expect(await onHand(v.c)).toBe(0);
       const nums = ok.map((r) => Number(r.body.number.split('-')[2])).sort((x, y) => x - y);
       expect(nums[4]! - nums[0]!).toBe(4); // gapless even though one sale failed
+      expect(new Set(ok.map((r) => r.body.number)).size).toBe(5); // never two invoices with one number
+      const shown = (await owner.get('/pos/next-number').set('X-Device-Id', deviceId)).body.number;
+      expect(Number(shown.split('-')[2])).toBe(nums[4]! + 1);
       await expectBooksReconcile();
     });
   });

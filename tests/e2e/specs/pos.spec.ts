@@ -12,12 +12,16 @@ test('cashier flow: register the till, open a shift, scan, pay cash with change,
   await page.getByLabel('النقدية المعدودة').fill('0');
   await page.getByRole('button', { name: 'فتح الوردية' }).click();
   // Scan twice (keyboard-wedge scanner = type + Enter).
-  const scan = page.getByPlaceholder('امسح الباركود أو ابحث (F2)');
+  const scan = page.getByPlaceholder('الكود أو الباركود (F2)');
   for (let i = 0; i < 2; i++) {
     await scan.fill(String(p.code));
     await scan.press('Enter');
   }
   await expect(page.getByText('كريم تجربة الكاشير').first()).toBeVisible();
+  // The coming invoice number is on screen while selling (read-only), and the sale gets exactly that number.
+  const shown = page.getByTestId('pos-next-number');
+  await expect(shown).toHaveText(/INV-\d{2}-\d{6}/);
+  const expected = (await shown.textContent())!.trim();
   // Pay: F4, cash, 500 for a 500 bill → then 1000 for change.
   await page.keyboard.press('F4');
   const dialog = page.getByRole('dialog');
@@ -28,6 +32,7 @@ test('cashier flow: register the till, open a shift, scan, pay cash with change,
   await dialog.getByRole('button', { name: 'تأكيد البيع (Enter)' }).click();
   await expect(page.getByText(/تم البيع/).first()).toBeVisible();
   await expect(page.getByText(/INV-\d{2}-\d{6}/).first()).toBeVisible();
+  await expect(page.getByRole('dialog')).toContainText(expected);
 
   expect(await stockOf(page, p.id)).toBe(3);
   const devices = await api<{ code: string; cashAccount: { balance: string } }[]>(page, 'GET', '/devices');
@@ -41,11 +46,13 @@ test('the till refuses to sell more than is in stock', async ({ page }) => {
   const value = await page.locator('select option', { hasText: 'E1' }).first().getAttribute('value');
   await page.locator('select').first().selectOption(value!);
   await page.getByRole('button', { name: 'استخدام هذا الجهاز' }).click();
-  const scan = page.getByPlaceholder('امسح الباركود أو ابحث (F2)');
+  const scan = page.getByPlaceholder('الكود أو الباركود (F2)');
   await scan.fill(String(p.code));
   await scan.press('Enter');
   await scan.fill(String(p.code));
   await scan.press('Enter');
+  // Wait for the second scan to land before paying.
+  await expect(page.locator('table tbody tr input[inputmode="numeric"]')).toHaveValue('2');
   await page.keyboard.press('F4');
   const dialog = page.getByRole('dialog');
   await dialog.getByRole('button', { name: 'نقدي' }).click();
@@ -62,12 +69,32 @@ test('fast scanning: five scans in a row, no waiting between them, are five piec
     await page.locator('select').first().selectOption(value);
     await page.getByRole('button', { name: 'استخدام هذا الجهاز' }).click();
   }
-  const scan = page.getByPlaceholder('امسح الباركود أو ابحث (F2)');
+  const scan = page.getByPlaceholder('الكود أو الباركود (F2)');
   await scan.click();
   // A keyboard-wedge scanner: the digits then Enter, as fast as the keyboard events go.
   for (let i = 0; i < 5; i++) await page.keyboard.type(`${p.code}\n`, { delay: 0 });
   await expect(page.getByText(/مسح سريع/).first()).toBeVisible();
   await expect(page.locator('table tbody tr')).toHaveCount(1);
   await expect(page.locator('table tbody tr input[inputmode="numeric"]')).toHaveValue('5', { timeout: 10_000 });
+  await page.keyboard.press('Escape');
+});
+
+test('the name box finds an item by name; arrows and Enter add it', async ({ page }) => {
+  const p = await stockedProduct(page, 'بلسم بحث بالاسم', 3, 80);
+  await page.goto('/pos');
+  const value = await page.locator('select option', { hasText: 'E1' }).first().getAttribute('value');
+  if (value) {
+    await page.locator('select').first().selectOption(value);
+    await page.getByRole('button', { name: 'استخدام هذا الجهاز' }).click();
+  }
+  await expect(page.getByPlaceholder('الكود أو الباركود (F2)')).toBeFocused();
+  await page.keyboard.press('F3');
+  const byName = page.getByPlaceholder('اسم الصنف (F3)');
+  await expect(byName).toBeFocused();
+  await byName.pressSequentially('بلسم بحث');
+  await expect(page.getByRole('button', { name: new RegExp(`${p.code}.*بلسم بحث بالاسم`) })).toBeVisible();
+  await byName.press('Enter');
+  await expect(page.locator('table tbody tr')).toHaveCount(1);
+  await expect(page.locator('table tbody tr').first()).toContainText('بلسم بحث بالاسم');
   await page.keyboard.press('Escape');
 });

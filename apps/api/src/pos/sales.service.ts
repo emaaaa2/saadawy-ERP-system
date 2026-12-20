@@ -374,6 +374,21 @@ export class SalesService {
     return this.prisma.employee.findMany({ where: { branchId: device.branchId, status: 'ACTIVE' }, orderBy: { name: 'asc' }, select: { id: true, code: true, name: true } });
   }
 
+  /**
+   * The number the next invoice of this till's branch will get, for display while the cashier works. Read-only: it
+   * reserves nothing. The real number is taken when the sale is confirmed (one counter per branch, row-locked), so if
+   * another till confirms first this one simply moves on to the following number; two invoices never share a number.
+   */
+  async nextInvoiceNumber(user: AuthUser, deviceId: string | undefined) {
+    const device = await requireDevice(this.prisma, user, deviceId);
+    const key = `INV:${device.branch.code}`;
+    const row = await this.prisma.documentSequence.findUnique({ where: { key } });
+    const value = row?.nextValue ?? 1n;
+    const padding = row?.padding ?? 6;
+    const prefix = row?.prefix ?? `INV-${device.branch.code}-`;
+    return { number: `${prefix}${padding > 0 ? value.toString().padStart(padding, '0') : value.toString()}` };
+  }
+
   /** Idempotent: the same Idempotency-Key always returns the same invoice and never sells twice (R10). */
   async create(user: AuthUser, ctx: AuditContext, deviceId: string | undefined, idempotencyKey: string, input: z.infer<typeof saleSchema>) {
     const existing = await this.prisma.salesInvoice.findUnique({ where: { idempotencyKey } });

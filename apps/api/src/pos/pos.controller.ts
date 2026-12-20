@@ -38,6 +38,12 @@ export class PosController {
     return this.sales.salespeople(user, req.header(DEVICE_HEADER));
   }
 
+  @Get('pos/next-number')
+  @RequirePermission('sales.invoice.create')
+  nextNumber(@CurrentUser() user: AuthUser, @Req() req: AppRequest) {
+    return this.sales.nextInvoiceNumber(user, req.header(DEVICE_HEADER));
+  }
+
   @Post('pos/invoices')
   @RequirePermission('sales.invoice.create')
   async sell(@CurrentUser() user: AuthUser, @Body() body: unknown, @Req() req: AppRequest, @Res({ passthrough: true }) res: Response) {

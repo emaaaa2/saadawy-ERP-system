@@ -16,14 +16,32 @@ export interface Picked {
 /**
  * One field for scanner and keyboard (R08/R09): a scanned barcode (Enter) selects the exact variant immediately;
  * typing shows matching products by name or code to choose from.
+ *
+ * mode "code": barcode or item number only, no list (the till's scan field: Enter adds the item at once).
+ * mode "name": name search only, with a list; arrows move, Enter takes the highlighted item.
  */
-export function ProductPicker({ onPick, autoFocus, placeholder, inputId, large }: { onPick: (p: Picked) => void; autoFocus?: boolean; placeholder?: string; inputId?: string; large?: boolean }) {
+export function ProductPicker({
+  onPick,
+  autoFocus,
+  placeholder,
+  inputId,
+  large,
+  mode = 'all',
+}: {
+  onPick: (p: Picked) => void;
+  autoFocus?: boolean;
+  placeholder?: string;
+  inputId?: string;
+  large?: boolean;
+  mode?: 'all' | 'code' | 'name';
+}) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language as Locale;
   const [q, setQ] = useState('');
   const [debounced, setDebounced] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -34,8 +52,10 @@ export function ProductPicker({ onPick, autoFocus, placeholder, inputId, large }
   const results = useQuery({
     queryKey: ['product-search', debounced],
     queryFn: ({ signal }) => api.get<Page<Product>>(`/products?q=${encodeURIComponent(debounced)}&pageSize=8&status=ACTIVE`, signal),
-    enabled: debounced.length >= 2,
+    enabled: mode !== 'code' && debounced.length >= 2,
   });
+  const options = (results.data?.items ?? []).flatMap((p) => p.variants.filter((v) => v.status === 'ACTIVE').map((v) => ({ product: p, variant: v })));
+  useEffect(() => setActive(0), [debounced]);
 
   const pick = (p: Picked) => {
     onPick(p);
@@ -49,6 +69,11 @@ export function ProductPicker({ onPick, autoFocus, placeholder, inputId, large }
   const onEnter = async () => {
     const value = q.trim();
     if (!value) return;
+    if (mode === 'name') {
+      const chosen = debounced === value ? options[active] : undefined;
+      if (chosen) pick(chosen);
+      return;
+    }
     // Take the code and empty the field at once: a fast scanner may already be typing the next code, and a lookup
     // that answers later must never wipe it (or cut it in half).
     const list = debounced === value ? (results.data?.items ?? []) : [];
@@ -60,6 +85,26 @@ export function ProductPicker({ onPick, autoFocus, placeholder, inputId, large }
       const r = await api.get<{ product: Product; variant: Variant }>(`/products/lookup?barcode=${encodeURIComponent(value)}`);
       onPick(r);
     } catch (e) {
+      if (mode === 'code') {
+        // An item number that is not also a barcode: find the product with exactly that code.
+        if (/^\d{1,9}$/.test(value) && e instanceof ApiError && e.status === 404) {
+          try {
+            const r = await api.get<Page<Product>>(`/products?q=${value}&pageSize=5&status=ACTIVE`);
+            const p = r.items.find((x) => x.code === Number(value));
+            const vs = p?.variants.filter((v) => v.status === 'ACTIVE') ?? [];
+            if (p && vs.length === 1) {
+              onPick({ product: p, variant: vs[0]! });
+              inputRef.current?.focus();
+              return;
+            }
+          } catch {
+            /* fall through to the message */
+          }
+        }
+        setError(e instanceof ApiError && e.status === 404 ? t('catalog.notFound', { q: value }) : t('common.error'));
+        inputRef.current?.focus();
+        return;
+      }
       const single = list.length === 1 && list[0]!.variants.filter((v) => v.status === 'ACTIVE');
       if (single && single.length === 1) onPick({ product: list[0]!, variant: single[0]! });
       else {
@@ -97,23 +142,26 @@ export function ProductPicker({ onPick, autoFocus, placeholder, inputId, large }
               void onEnter();
             }
             if (e.key === 'Escape') setOpen(false);
+            if (mode !== 'code' && (e.key === 'ArrowDown' || e.key === 'ArrowUp') && options.length) {
+              e.preventDefault();
+              setOpen(true);
+              setActive((a) => (e.key === 'ArrowDown' ? (a + 1) % options.length : (a - 1 + options.length) % options.length));
+            }
           }}
           onBlur={() => setTimeout(() => setOpen(false), 150)}
         />
       </div>
       {error && <p className="mt-1 text-xs text-red-700">{error}</p>}
-      {open && debounced.length >= 2 && (results.data?.items.length ?? 0) > 0 && (
+      {mode !== 'code' && open && debounced.length >= 2 && options.length > 0 && (
         <div className="absolute z-30 mt-1 max-h-80 w-full overflow-y-auto rounded-lg border border-stone-200 bg-surface p-1 shadow-lg">
-          {results.data!.items.flatMap((p) =>
-            p.variants
-              .filter((v) => v.status === 'ACTIVE')
-              .map((v) => (
+          {options.map(({ product: p, variant: v }, i) => (
                 <button
                   key={v.id}
                   type="button"
                   onMouseDown={(e) => e.preventDefault()}
+                  onMouseEnter={() => setActive(i)}
                   onClick={() => pick({ product: p, variant: v })}
-                  className="flex w-full items-center justify-between gap-3 rounded-md px-3 py-2 text-start text-sm hover:bg-tint/40"
+                  className={`flex w-full items-center justify-between gap-3 rounded-md px-3 py-2 text-start text-sm hover:bg-tint/40 ${mode === 'name' && i === active ? 'bg-tint/60' : ''}`}
                 >
                   <span className="min-w-0">
                     <span className="me-2 text-xs text-stone-500 tabular">{p.code}</span>
@@ -124,8 +172,7 @@ export function ProductPicker({ onPick, autoFocus, placeholder, inputId, large }
                     {formatMoney(v.salePrice, locale)} · {t('catalog.available')}: {v.available}
                   </span>
                 </button>
-              )),
-          )}
+          ))}
         </div>
       )}
     </div>

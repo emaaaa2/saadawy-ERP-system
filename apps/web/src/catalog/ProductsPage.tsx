@@ -1,6 +1,6 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Download, ImageOff, Plus, Search, Tags, Upload } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { Download, ImageOff, Plus, Search, SlidersHorizontal, Tags, Upload, X } from 'lucide-react';
+import { type ReactNode, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { toast } from 'sonner';
@@ -16,7 +16,24 @@ import { useBrands, useCategories } from './hooks';
 import { ImportDialog } from './ImportDialog';
 import { nameOf, type Page, type Product } from './types';
 
-const FILTER_KEYS = ['q', 'categoryId', 'brandId', 'stock', 'expiry', 'status', 'published', 'attribute', 'sort', 'page'] as const;
+const FILTER_KEYS = ['q', 'categoryId', 'brandId', 'stock', 'flag', 'expiry', 'status', 'published', 'attribute', 'sort', 'page'] as const;
+/** Filters behind "More filters": opened automatically when one of them is in use. */
+const ADVANCED_KEYS = ['expiry', 'status', 'published', 'attribute'] as const;
+
+function Chip({ active, onClick, children }: { active: boolean; onClick: () => void; children: ReactNode }) {
+  return (
+    <button
+      type="button"
+      aria-pressed={active}
+      onClick={onClick}
+      className={`h-8 shrink-0 rounded-full border px-3 text-sm transition-colors ${
+        active ? 'border-olive bg-olive text-beige dark:border-gold dark:bg-gold dark:text-page' : 'border-stone-300 bg-surface text-stone-700 hover:bg-tint/40'
+      }`}
+    >
+      {children}
+    </button>
+  );
+}
 
 export function StockBadge({ state, available }: { state?: string; available: number }) {
   const { t, i18n } = useTranslation();
@@ -49,6 +66,13 @@ export function ProductsPage() {
     else next.delete(k);
     if (k !== 'page') next.delete('page');
     setParams(next, { replace: true });
+  };
+  const showCost = can('products.view_cost');
+  const [moreOpen, setMoreOpen] = useState(() => ADVANCED_KEYS.some((k) => params.get(k)));
+  const activeCount = FILTER_KEYS.filter((k) => k !== 'page' && k !== 'sort' && filters[k]).length;
+  const clearFilters = () => {
+    setSearch('');
+    setParams(new URLSearchParams(filters.sort ? { sort: filters.sort } : {}), { replace: true });
   };
 
   // Debounced search box → URL (so filters survive refresh and can be shared).
@@ -118,7 +142,7 @@ export function ProductsPage() {
       />
 
       <Card>
-        <div className="grid gap-2 border-b border-stone-200 p-3 md:grid-cols-4 lg:grid-cols-8">
+        <div className="grid gap-2 border-b border-stone-200 p-3 md:grid-cols-4 lg:grid-cols-6">
           <div className="relative md:col-span-2">
             <Search className="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-stone-400" />
             <Input className="ps-9" placeholder={t('catalog.scanOrSearch')} value={search} onChange={(e) => setSearch(e.target.value)} autoFocus />
@@ -145,25 +169,72 @@ export function ProductsPage() {
               </option>
             ))}
           </Select>
-          <Select value={filters.stock} onChange={(e) => setFilter('stock', e.target.value)}>
-            <option value="">{t('catalog.stockAll')}</option>
-            <option value="OUT">{t('catalog.stockOut')}</option>
-            <option value="LOW">{t('catalog.stockLow')}</option>
-            <option value="OK">{t('catalog.stockOk')}</option>
+          <Select value={filters.sort} onChange={(e) => setFilter('sort', e.target.value)}>
+            <option value="">{t('catalog.sortNewest')}</option>
+            <option value="code">{t('catalog.sortCodeAsc')}</option>
+            <option value="name">{t('catalog.sortName')}</option>
+            <option value="stock">{t('catalog.sortStockLow')}</option>
+            <option value="-stock">{t('catalog.sortStockHigh')}</option>
+            <option value="price">{t('catalog.sortPriceLow')}</option>
+            <option value="-price">{t('catalog.sortPriceHigh')}</option>
+            <option value="-updated">{t('catalog.sortUpdated')}</option>
           </Select>
-          <Select value={filters.expiry} onChange={(e) => setFilter('expiry', e.target.value)}>
-            <option value="">{t('catalog.expiryAll')}</option>
-            <option value="EXPIRED">{t('catalog.expiryExpired')}</option>
-            <option value="SOON">{t('catalog.expirySoon')}</option>
-            <option value="OK">{t('catalog.expiryOk')}</option>
-          </Select>
-          <Select value={filters.status} onChange={(e) => setFilter('status', e.target.value)}>
-            <option value="">{t('catalog.statusAllButArchived')}</option>
-            <option value="ACTIVE">{t('catalog.statusActive')}</option>
-            <option value="INACTIVE">{t('catalog.statusInactive')}</option>
-            <option value="ARCHIVED">{t('catalog.statusArchived')}</option>
-          </Select>
-          <Input placeholder={t('catalog.attributeSearch')} defaultValue={filters.attribute} onBlur={(e) => setFilter('attribute', e.target.value.trim())} />
+          {moreOpen && (
+            <>
+              <Select value={filters.expiry} onChange={(e) => setFilter('expiry', e.target.value)}>
+                <option value="">{t('catalog.expiryAll')}</option>
+                <option value="EXPIRED">{t('catalog.expiryExpired')}</option>
+                <option value="SOON">{t('catalog.expirySoon')}</option>
+                <option value="OK">{t('catalog.expiryOk')}</option>
+              </Select>
+              <Select value={filters.status} onChange={(e) => setFilter('status', e.target.value)}>
+                <option value="">{t('catalog.statusAllButArchived')}</option>
+                <option value="ACTIVE">{t('catalog.statusActive')}</option>
+                <option value="INACTIVE">{t('catalog.statusInactive')}</option>
+                <option value="ARCHIVED">{t('catalog.statusArchived')}</option>
+              </Select>
+              <Select value={filters.published} onChange={(e) => setFilter('published', e.target.value)}>
+                <option value="">{t('catalog.publishedAll')}</option>
+                <option value="true">{t('catalog.publishedYes')}</option>
+                <option value="false">{t('catalog.publishedNo')}</option>
+              </Select>
+              <Input
+                key={filters.attribute}
+                placeholder={t('catalog.attributeSearch')}
+                defaultValue={filters.attribute}
+                onBlur={(e) => setFilter('attribute', e.target.value.trim())}
+              />
+            </>
+          )}
+        </div>
+        {/* One-tap filters: the everyday questions (what ran out, what is running low) and catalogue tidying. */}
+        <div className="flex items-center gap-2 overflow-x-auto border-b border-stone-200 px-3 py-2">
+          <Chip active={!filters.stock && !filters.flag} onClick={() => setParams(new URLSearchParams([...params].filter(([k]) => k !== 'stock' && k !== 'flag' && k !== 'page')), { replace: true })}>
+            {t('common.all')}
+          </Chip>
+          {(['OUT', 'LOW', 'OK'] as const).map((s) => (
+            <Chip key={s} active={filters.stock === s} onClick={() => setFilter('stock', filters.stock === s ? '' : s)}>
+              {t(s === 'OUT' ? 'catalog.stockOut' : s === 'LOW' ? 'catalog.stockLow' : 'catalog.stockOk')}
+            </Chip>
+          ))}
+          <span className="mx-1 h-5 w-px shrink-0 bg-stone-200" />
+          {(['NO_BARCODE', ...(showCost ? (['NO_COST'] as const) : []), 'NO_IMAGE', 'VARIANTS'] as const).map((fl) => (
+            <Chip key={fl} active={filters.flag === fl} onClick={() => setFilter('flag', filters.flag === fl ? '' : fl)}>
+              {t({ NO_BARCODE: 'catalog.flagNoBarcode', NO_COST: 'catalog.flagNoCost', NO_IMAGE: 'catalog.flagNoImage', VARIANTS: 'catalog.flagVariants' }[fl])}
+            </Chip>
+          ))}
+          <div className="ms-auto flex shrink-0 gap-1">
+            <Button size="sm" variant="ghost" onClick={() => setMoreOpen(!moreOpen)}>
+              <SlidersHorizontal />
+              {t(moreOpen ? 'catalog.fewerFilters' : 'catalog.moreFilters')}
+            </Button>
+            {activeCount > 0 && (
+              <Button size="sm" variant="ghost" onClick={clearFilters}>
+                <X />
+                {t('catalog.clearFilters')} ({activeCount})
+              </Button>
+            )}
+          </div>
         </div>
 
         {selected.size > 0 && (
@@ -199,14 +270,17 @@ export function ProductsPage() {
                   {t('catalog.name')}
                 </button>
               </Th>
+              <Th>{t('catalog.originalBarcode')}</Th>
               <Th>{t('catalog.brand')}</Th>
               <Th>{t('catalog.category')}</Th>
+              {showCost && <Th>{t('form.purchaseCost')}</Th>}
               <Th>{t('catalog.price')}</Th>
               <Th>
                 <button className="hover:underline" onClick={() => setFilter('sort', filters.sort === 'stock' ? '-stock' : 'stock')}>
                   {t('catalog.available')}
                 </button>
               </Th>
+              <Th>{t('catalog.minShort')}</Th>
               <Th>{t('catalog.expiry')}</Th>
               <Th>{t('catalog.status')}</Th>
             </Tr>
@@ -215,6 +289,8 @@ export function ProductsPage() {
             {list.data?.items.map((p) => {
               const img = p.images.find((i) => i.isPrimary) ?? p.images[0];
               const prices = [...new Set(p.variants.map((v) => v.salePrice))];
+              const originals = p.variants.flatMap((v) => v.barcodes.filter((b) => b.kind !== 'INTERNAL').map((b) => b.value));
+              const costs = [...new Set(p.variants.map((v) => v.avgCost).filter((c): c is string => c !== undefined))].sort((a, b) => Number(a) - Number(b));
               return (
                 <Tr key={p.id} className="cursor-pointer" onClick={() => navigate(`/products/${p.id}`)}>
                   <Td onClick={(e) => e.stopPropagation()}>
@@ -242,14 +318,24 @@ export function ProductsPage() {
                     <div className="font-medium">{nameOf(p, locale)}</div>
                     {p.hasVariants && <div className="text-xs text-stone-500">{t('catalog.variants')}: {p.variants.length}</div>}
                   </Td>
+                  <Td className="whitespace-nowrap text-xs tabular text-stone-600" dir="ltr">
+                    {originals[0] ?? '—'}
+                    {originals.length > 1 && <span className="text-stone-400"> +{originals.length - 1}</span>}
+                  </Td>
                   <Td className="text-stone-600">{nameOf(p.brand, locale) || '—'}</Td>
                   <Td className="text-stone-600">{[nameOf(p.category, locale), nameOf(p.subcategory, locale)].filter(Boolean).join(' › ') || '—'}</Td>
+                  {showCost && (
+                    <Td className="whitespace-nowrap tabular text-stone-600">
+                      {costs.length === 0 ? '—' : costs.length === 1 ? formatMoney(costs[0], locale) : `${formatMoney(costs[0], locale)} +`}
+                    </Td>
+                  )}
                   <Td className="whitespace-nowrap tabular">
                     {prices.length === 1 ? formatMoney(prices[0], locale) : `${formatMoney(prices.sort((a, b) => Number(a) - Number(b))[0], locale)} +`}
                   </Td>
                   <Td>
                     <StockBadge state={p.stockState} available={p.available} />
                   </Td>
+                  <Td className="tabular text-stone-600">{p.minStock ? new Intl.NumberFormat(locale === 'ar' ? 'ar-EG' : 'en-GB').format(p.minStock) : '—'}</Td>
                   <Td className="whitespace-nowrap text-xs">
                     {p.expiryState ? (
                       <Badge tone={p.expiryState === 'EXPIRED' ? 'danger' : p.expiryState === 'SOON' ? 'warning' : 'muted'}>{formatDate(p.nearestExpiry, locale)}</Badge>

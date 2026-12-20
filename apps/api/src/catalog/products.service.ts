@@ -354,6 +354,14 @@ export class ProductsService {
       where.push(Prisma.sql`EXISTS (SELECT 1 FROM variant_attributes va JOIN product_variants pv ON pv.id = va."variantId"
         WHERE pv."productId" = p.id AND (va."valueAr" ILIKE ${`%${f.attribute}%`} OR va."valueEn" ILIKE ${`%${f.attribute}%`}))`);
     }
+    if (f.flag === 'NO_BARCODE') {
+      where.push(Prisma.sql`NOT EXISTS (SELECT 1 FROM product_barcodes pb JOIN product_variants pv ON pv.id = pb."variantId" WHERE pv."productId" = p.id AND pb.kind <> 'INTERNAL')`);
+    }
+    if (f.flag === 'NO_COST' && user.permissions.has('products.view_cost')) {
+      where.push(Prisma.sql`EXISTS (SELECT 1 FROM product_variants pv WHERE pv."productId" = p.id AND pv."avgCost" = 0)`);
+    }
+    if (f.flag === 'NO_IMAGE') where.push(Prisma.sql`NOT EXISTS (SELECT 1 FROM product_images pi WHERE pi."productId" = p.id)`);
+    if (f.flag === 'VARIANTS') where.push(Prisma.sql`p."hasVariants"`);
     if (f.stock === 'OUT') where.push(Prisma.sql`(s.on_hand - s.reserved) <= 0`);
     if (f.stock === 'LOW') where.push(Prisma.sql`(s.on_hand - s.reserved) > 0 AND (s.on_hand - s.reserved) <= p."minStock"`);
     if (f.stock === 'OK') where.push(Prisma.sql`(s.on_hand - s.reserved) > p."minStock"`);
@@ -370,6 +378,8 @@ export class ProductsService {
       name: Prisma.sql`p."nameAr" ASC`,
       stock: Prisma.sql`s.on_hand ASC, p.code DESC`,
       '-stock': Prisma.sql`s.on_hand DESC, p.code DESC`,
+      price: Prisma.sql`p."salePrice" ASC, p.code DESC`,
+      '-price': Prisma.sql`p."salePrice" DESC, p.code DESC`,
       '-updated': Prisma.sql`p."updatedAt" DESC`,
     }[f.sort];
 
