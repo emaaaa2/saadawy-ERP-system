@@ -36,13 +36,13 @@ export const usernameSchema = z
   .max(50)
   .regex(/^[a-z0-9._-]+$/, 'اسم المستخدم: حروف إنجليزية صغيرة وأرقام و . _ - فقط');
 
+// Easy passwords are the owner's choice; what stops guessing is the lock after LOGIN_MAX_ATTEMPTS wrong tries.
 export const passwordSchema = z
   .string()
-  .min(8, 'كلمة المرور 8 أحرف على الأقل')
+  .min(4, 'كلمة المرور 4 حروف أو أرقام على الأقل')
   .max(128, 'كلمة المرور طويلة جدًا');
 
 export function passwordProblems(password: string, username: string): string | null {
-  if (password.toLowerCase().includes(username.toLowerCase())) return 'كلمة المرور يجب ألا تحتوي على اسم المستخدم';
-  if (!/[A-Za-z؀-ۿ]/.test(password) || !/\d/.test(password)) return 'كلمة المرور يجب أن تحتوي على حروف وأرقام';
+  if (password.trim().toLowerCase() === username.toLowerCase()) return 'كلمة المرور ماينفعش تكون نفس اسم المستخدم';
   return null;
 }

@@ -2,6 +2,7 @@ import { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PrismaService } from '../src/prisma/prisma.service';
+import { passwordProblems, passwordSchema } from '../src/auth/password';
 import { Client, createTestApp, resetDatabase } from './app';
 
 /**
@@ -54,9 +55,15 @@ describe('authentication & authorisation', () => {
     it('rejects a weak admin password', async () => {
       const res = await request(app.getHttpServer())
         .post('/api/v1/setup')
-        .send({ companyNameAr: 'سعداوي', branchNameAr: 'الفرع الرئيسي', admin: { username: 'owner', displayName: 'المالك', password: 'short' } });
+        .send({ companyNameAr: 'سعداوي', branchNameAr: 'الفرع الرئيسي', admin: { username: 'owner', displayName: 'المالك', password: 'abc' } });
       expect(res.status).toBe(422);
       expect(res.body.error.details.fields['admin.password']).toBeTruthy();
+    });
+
+    it('accepts an easy password (4+ characters), but never the username itself', () => {
+      for (const easy of ['1234', 'mona', 'admin1']) expect([passwordSchema.safeParse(easy).success, passwordProblems(easy, 'admin')]).toEqual([true, null]);
+      expect(passwordSchema.safeParse('123').success).toBe(false);
+      expect(passwordProblems('Admin', 'admin')).toBeTruthy();
     });
 
     it('creates the branch, locations and super admin, and signs in', async () => {
