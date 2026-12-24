@@ -1,9 +1,9 @@
 import { printWhenReady } from '@/components/PrintArea';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Banknote, CreditCard, IdCard, Minus, PauseCircle, Plus, Printer, RotateCcw, Smartphone, Trash2, UserRound, Wallet, X } from 'lucide-react';
+import { Banknote, CreditCard, IdCard, Minus, PauseCircle, Plus, Printer, RotateCcw, Smartphone, Ticket, Trash2, UserRound, Wallet, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import { toast } from 'sonner';
 import { computeInvoice, type DiscountInput } from '@saadawy/shared';
 import { api, ApiError, boundDevice, DEVICE_KEY } from '@/api';
@@ -14,11 +14,11 @@ import { Button } from '@/components/ui/button';
 import { ConfirmDialog, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Badge, Card, CardContent, CardDescription, CardHeader, CardTitle, Field, Input, Select } from '@/components/ui/primitives';
 import { formatDateTime, type Locale } from '@/i18n';
-import { formatMoney } from '@/lib/format';
+import { formatDate, formatMoney } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { ApprovalDialog } from './ApprovalDialog';
 import { ReceiptPrintArea, ReceiptView } from './Receipt';
-import { newKey, usePaymentMethods, useReceiptSettings, usePosRules, type Device, type Invoice, type PaymentMethod, type ShiftSummary } from './types';
+import { newKey, usePaymentMethods, useReceiptSettings, usePosRules, type Device, type Invoice, type InvoiceForEdit, type PaymentMethod, type PurchaseVoucher, type ShiftSummary } from './types';
 
 interface CartLine {
   key: string;
@@ -29,6 +29,20 @@ interface CartLine {
   available: number | null;
   quantity: number;
   discountPct: string;
+  /** Editing an issued invoice only: its line there, and a discount given as an amount. */
+  itemId?: string;
+  discountType?: 'PERCENT' | 'AMOUNT';
+}
+
+const lineDiscount = (l: CartLine): DiscountInput => (l.discountPct ? { type: l.discountType ?? 'PERCENT', value: l.discountPct } : null);
+
+/** A stored line discount as a percentage when that gives exactly the same amount, otherwise as an amount. */
+function discountOf(i: { unitPrice: string; quantity: number; lineDiscount: string }): Pick<CartLine, 'discountPct' | 'discountType'> {
+  const amount = Number(i.lineDiscount);
+  if (!amount) return { discountPct: '', discountType: 'PERCENT' };
+  const pct = String(Math.round((amount / (Number(i.unitPrice) * i.quantity)) * 10_000) / 100);
+  const same = computeInvoice([{ key: 'x', quantity: i.quantity, unitPrice: i.unitPrice, discount: { type: 'PERCENT', value: pct } }]).lineDiscountTotal.equals(i.lineDiscount);
+  return same ? { discountPct: pct, discountType: 'PERCENT' } : { discountPct: i.lineDiscount, discountType: 'AMOUNT' };
 }
 interface CustomerRef {
   id?: string;
@@ -38,6 +52,8 @@ interface CustomerRef {
 interface Current {
   device: { id: string; code: string; name: string; branchName: string };
   shift: ShiftSummary | null;
+  /** The signed-in cashier's own cash box here (null until their first shift makes it). */
+  myBox: { id: string; name: string; balance: string } | null;
 }
 
 const methodIcon = (kind: string) => (kind === 'CASH' ? <Banknote /> : kind === 'CARD' ? <CreditCard /> : kind === 'INSTAPAY' ? <Smartphone /> : <Wallet />);
@@ -146,8 +162,7 @@ function OpenShift({ current, onUnbind }: { current: Current; onUnbind: () => vo
   const locale = i18n.language as Locale;
   const qc = useQueryClient();
   const { can } = useAuth();
-  const devices = useQuery({ queryKey: ['devices'], queryFn: ({ signal }) => api.get<Device[]>('/devices', signal) });
-  const box = devices.data?.find((d) => d.id === current.device.id)?.cashAccount;
+  const box = current.myBox;
   const [counted, setCounted] = useState('');
   const open = useMutation({
     mutationFn: () => api.post('/shifts/open', { countedCash: counted || '0' }),
@@ -172,7 +187,13 @@ function OpenShift({ current, onUnbind }: { current: Current; onUnbind: () => vo
                 open.mutate();
               }}
             >
-              {box && <p className="text-sm text-stone-500">{t('pos.systemCash')}: <span className="tabular">{formatMoney(box.balance, locale)}</span></p>}
+              {box ? (
+                <p className="text-sm text-stone-500">
+                  {box.name} — {t('pos.systemCash')}: <span className="tabular">{formatMoney(box.balance, locale)}</span>
+                </p>
+              ) : (
+                <p className="text-sm text-stone-500">{t('pos.newUserBox')}</p>
+              )}
               <Field label={t('pos.countedCash')}>
                 <Input dir="ltr" inputMode="decimal" autoFocus className="h-12 text-lg" value={counted} onChange={(e) => setCounted(e.target.value)} placeholder="0.00" />
               </Field>
@@ -195,6 +216,7 @@ function OpenShift({ current, onUnbind }: { current: Current; onUnbind: () => vo
 function Till({ current }: { current: Current & { shift: ShiftSummary } }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language as Locale;
+  const { can } = useAuth();
   const qc = useQueryClient();
   const [lines, setLines] = useState<CartLine[]>([]);
   const [invDisc, setInvDisc] = useState<{ type: 'PERCENT' | 'AMOUNT'; value: string }>({ type: 'AMOUNT', value: '' });
@@ -209,9 +231,14 @@ function Till({ current }: { current: Current & { shift: ShiftSummary } }) {
   });
   const salespeople = useQuery({ queryKey: ['pos', 'salespeople'], queryFn: ({ signal }) => api.get<{ id: string; code: number; name: string }[]>('/pos/salespeople', signal), staleTime: 5 * 60_000 });
   const [heldId, setHeldId] = useState<string | null>(null);
+  // Purchase voucher the cashier activated for this sale (never applied on its own).
+  const [voucher, setVoucher] = useState<{ code: string; amount: string } | null>(null);
   const [dialog, setDialog] = useState<'pay' | 'held' | 'clear' | 'customer' | null>(null);
   const [sold, setSold] = useState<Invoice | null>(null);
   const idemKey = useRef(newKey());
+  // An issued invoice opened for editing from the number box (admins only).
+  const [editing, setEditing] = useState<InvoiceForEdit | null>(null);
+  const [params, setParams] = useSearchParams();
 
   const add = useCallback((p: Picked) => {
     setLines((ls) => {
@@ -237,7 +264,7 @@ function Till({ current }: { current: Current & { shift: ShiftSummary } }) {
   const calc = useMemo(() => {
     try {
       return computeInvoice(
-        lines.map((l) => ({ key: l.key, quantity: l.quantity, unitPrice: l.unitPrice, discount: l.discountPct ? { type: 'PERCENT', value: l.discountPct } : null })),
+        lines.map((l) => ({ key: l.key, quantity: l.quantity, unitPrice: l.unitPrice, discount: lineDiscount(l) })),
         (invDisc.value ? { type: invDisc.type, value: invDisc.value } : null) as DiscountInput,
       );
     } catch {
@@ -245,14 +272,70 @@ function Till({ current }: { current: Current & { shift: ShiftSummary } }) {
     }
   }, [lines, invDisc]);
 
+  const grand = calc ? Number(calc.grandTotal.toFixed(2)) : 0;
+  // Goods of an exchange that already paid part of the invoice being edited.
+  const credit = Number(editing?.invoice.creditTotal ?? 0);
+  const voucherUsed = voucher ? Math.max(0, Math.min(Number(voucher.amount), grand - credit)) : 0;
+  const toPay = Math.max(0, Math.round((grand - credit - voucherUsed) * 100) / 100);
+
+  // The salesperson chosen for new sales, put back when editing ends.
+  const saleSalesperson = useRef<string | null>(null);
+
   const reset = useCallback(() => {
     setLines([]);
     setInvDisc({ type: 'AMOUNT', value: '' });
     setCustomer(null);
+    setVoucher(null);
     setHeldId(null);
+    setEditing(null);
+    setSalespersonId((s) => (saleSalesperson.current === null ? s : saleSalesperson.current));
+    saleSalesperson.current = null;
     idemKey.current = newKey();
     setTimeout(() => document.getElementById('pos-scan')?.focus(), 50);
   }, []);
+
+  const openIssued = useMutation({
+    mutationFn: (number: string) => api.get<InvoiceForEdit>(`/pos/invoices/by-number/${encodeURIComponent(number)}`),
+    onSuccess: (e) => {
+      const inv = e.invoice;
+      setLines(
+        inv.items.map((i) => ({
+          key: i.id,
+          itemId: i.id,
+          variantId: i.variantId,
+          name: i.nameSnapshot,
+          code: i.variant.product.code,
+          unitPrice: i.unitPrice,
+          // This invoice's own pieces are free to keep.
+          available: (e.stock[i.variantId] ?? 0) + inv.items.reduce((a, x) => a + (x.variantId === i.variantId ? x.quantity : 0), 0),
+          quantity: i.quantity,
+          ...discountOf(i),
+        })),
+      );
+      setInvDisc(inv.invoiceDiscountType ? { type: inv.invoiceDiscountType, value: inv.invoiceDiscountValue ?? '' } : { type: 'AMOUNT', value: '' });
+      setCustomer(inv.customerName || inv.customerPhone ? { name: inv.customerName ?? '', phone: inv.customerPhone ? `0${inv.customerPhone.slice(2)}` : '' } : null);
+      setVoucher(inv.voucher && Number(inv.voucherApplied) > 0 ? { code: inv.voucher.code, amount: inv.voucher.amount } : null);
+      setHeldId(null);
+      saleSalesperson.current = salespersonId;
+      setSalespersonId(inv.salespersonId ?? '');
+      setEditing(e);
+    },
+    onError: (e) => errorToast(e, t('common.error')),
+  });
+  const openNumber = (number: string) => {
+    if (editing && number === editing.invoice.number) return;
+    // Never drop a sale (or an unsaved edit) that is on the screen.
+    if (editing || lines.length) toast.error(t(editing ? 'pos.finishEditFirst' : 'pos.finishSaleFirst'));
+    else openIssued.mutate(number);
+  };
+  // "Edit" on the invoice page opens the till with ?edit=<number>.
+  const wanted = params.get('edit');
+  useEffect(() => {
+    if (!wanted) return;
+    setParams({}, { replace: true });
+    openNumber(wanted);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wanted]);
 
   const hold = useMutation({
     mutationFn: () =>
@@ -283,7 +366,7 @@ function Till({ current }: { current: Current & { shift: ShiftSummary } }) {
       } else if (e.key === 'F4' && lines.length) {
         e.preventDefault();
         setDialog('pay');
-      } else if (e.key === 'F8' && lines.length) {
+      } else if (e.key === 'F8' && lines.length && !editing) {
         e.preventDefault();
         hold.mutate();
       } else if (e.key === 'Escape' && lines.length) {
@@ -292,27 +375,22 @@ function Till({ current }: { current: Current & { shift: ShiftSummary } }) {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [dialog, sold, lines.length, hold]);
+  }, [dialog, sold, lines.length, hold, editing]);
 
   const upd = (l: CartLine, patch: Partial<CartLine>) => setLines((ls) => ls.map((x) => (x === l ? { ...x, ...patch } : x)));
   const units = lines.reduce((a, l) => a + l.quantity, 0);
 
   return (
-    <div className="-m-4 grid h-[calc(100vh-3.5rem)] grid-cols-1 gap-0 md:-m-6 lg:grid-cols-[1fr_380px]">
+    <div className="-m-4 grid grid-cols-1 gap-0 md:-m-6 lg:h-[calc(100vh-3.5rem)] lg:grid-cols-[1fr_380px]">
       {/* Cart */}
-      <div className="flex min-h-0 flex-col gap-3 p-4">
+      <div className="flex min-w-0 flex-col gap-3 p-4 lg:min-h-0">
         <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
           <div className="flex items-center gap-2">
             <Badge tone="success">
               {current.device.code} · {current.shift.number}
             </Badge>
             <span className="text-stone-500">{current.device.branchName}</span>
-            <span className="inline-flex items-center gap-1.5 rounded-md border border-stone-300 bg-tint/30 px-2 py-0.5" title={t('pos.invoiceNoHint')}>
-              <span className="text-xs text-stone-500">{t('pos.invoiceNo')}</span>
-              <span className="font-semibold tabular" dir="ltr" data-testid="pos-next-number">
-                {nextNumber.data?.number ?? '…'}
-              </span>
-            </span>
+            <InvoiceNumberBox next={nextNumber.data?.number ?? '…'} editing={editing?.invoice.number ?? null} canEdit={can('sales.invoice.edit')} onOpen={openNumber} />
           </div>
           <div className="flex items-center gap-2">
             <span className="hidden text-xs text-stone-400 xl:inline">{t('pos.shortcuts')}</span>
@@ -321,11 +399,24 @@ function Till({ current }: { current: Current & { shift: ShiftSummary } }) {
             </Button>
           </div>
         </div>
+        {editing && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-gold bg-gold/10 px-3 py-2 text-sm" role="status">
+            <span>
+              <strong>{t('pos.editingInvoice', { number: editing.invoice.number })}</strong>
+              <span className="text-stone-600"> · {t('pos.issuedAt', { date: formatDateTime(editing.invoice.postedAt, locale) })}</span>
+              {editing.invoice.returns.length > 0 && <span className="block text-red-700">{t('pos.editHasReturns')}</span>}
+            </span>
+            <Button variant="outline" size="sm" onClick={reset}>
+              <X />
+              {t('pos.cancelEdit')}
+            </Button>
+          </div>
+        )}
         <div className="grid gap-2 sm:grid-cols-[2fr_3fr]">
           <ProductPicker inputId="pos-scan" mode="code" autoFocus large onPick={add} placeholder={t('pos.scanCode')} />
           <ProductPicker inputId="pos-name" mode="name" large onPick={add} placeholder={t('pos.searchName')} />
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto rounded-xl border border-stone-200 bg-surface">
+        <div className="min-h-40 flex-1 overflow-auto rounded-xl border border-stone-200 bg-surface">
           {lines.length === 0 ? (
             <p className="grid h-full place-items-center p-10 text-stone-400">{t('pos.empty')}</p>
           ) : (
@@ -335,7 +426,7 @@ function Till({ current }: { current: Current & { shift: ShiftSummary } }) {
                   <th className="p-2 text-start font-medium">{t('pos.item')}</th>
                   <th className="p-2 text-start font-medium">{t('pos.price')}</th>
                   <th className="p-2 text-center font-medium">{t('pos.qty')}</th>
-                  <th className="w-20 p-2 text-start font-medium">{t('pos.discount')}</th>
+                  <th className={cn('p-2 text-start font-medium', editing ? 'w-32' : 'w-20')}>{t(editing ? 'pos.lineDiscount' : 'pos.discount')}</th>
                   <th className="p-2 text-start font-medium">{t('pos.total')}</th>
                   <th />
                 </tr>
@@ -353,7 +444,13 @@ function Till({ current }: { current: Current & { shift: ShiftSummary } }) {
                           {l.available !== null && ` · ${t('pos.available', { count: l.available })}`}
                         </div>
                       </td>
-                      <td className="p-2 tabular">{formatMoney(l.unitPrice, locale)}</td>
+                      <td className="p-2 tabular">
+                        {editing ? (
+                          <Input dir="ltr" inputMode="decimal" aria-label={t('pos.price')} className="h-9 w-20" value={l.unitPrice} onChange={(e) => upd(l, { unitPrice: e.target.value })} />
+                        ) : (
+                          formatMoney(l.unitPrice, locale)
+                        )}
+                      </td>
                       <td className="p-2">
                         <div className="flex items-center justify-center gap-1">
                           <Button variant="outline" size="icon" className="size-9" onClick={() => (l.quantity > 1 ? upd(l, { quantity: l.quantity - 1 }) : setLines((ls) => ls.filter((x) => x !== l)))}>
@@ -372,7 +469,15 @@ function Till({ current }: { current: Current & { shift: ShiftSummary } }) {
                         </div>
                       </td>
                       <td className="p-2">
-                        <Input dir="ltr" inputMode="decimal" className="h-9" value={l.discountPct} placeholder="0" onChange={(e) => upd(l, { discountPct: e.target.value })} />
+                        <div className="flex gap-1">
+                          <Input dir="ltr" inputMode="decimal" className="h-9 min-w-0" value={l.discountPct} placeholder="0" onChange={(e) => upd(l, { discountPct: e.target.value })} />
+                          {editing && (
+                            <Select aria-label={t('pos.discountType')} className="h-9 w-16 px-1" value={l.discountType ?? 'PERCENT'} onChange={(e) => upd(l, { discountType: e.target.value as 'PERCENT' | 'AMOUNT' })}>
+                              <option value="PERCENT">{t('pos.percent')}</option>
+                              <option value="AMOUNT">{t('pos.amount')}</option>
+                            </Select>
+                          )}
+                        </div>
                       </td>
                       <td className="p-2 font-semibold tabular">{net ? formatMoney(net.toFixed(2), locale) : '—'}</td>
                       <td className="p-2">
@@ -391,13 +496,16 @@ function Till({ current }: { current: Current & { shift: ShiftSummary } }) {
 
       {/* Totals & actions */}
       <aside className="flex min-h-0 flex-col gap-3 border-s border-stone-200 bg-surface p-4">
-        {!!salespeople.data?.length && (
+        {!!(salespeople.data?.length || editing?.invoice.salespersonId) && (
           <label className="flex items-center gap-2 rounded-lg border border-stone-200 p-2 text-sm">
             <IdCard className="size-5 shrink-0 text-gold" aria-hidden />
             <span className="shrink-0 text-xs text-stone-500">{t('pos.salesperson')}</span>
             <Select aria-label={t('pos.salesperson')} className="h-8 min-w-0 flex-1" value={salespersonId} onChange={(e) => setSalespersonId(e.target.value)}>
-              <option value="">{t('pos.salespersonAuto')}</option>
-              {salespeople.data.map((p) => (
+              <option value="">{t(editing ? 'pos.noSalesperson' : 'pos.salespersonAuto')}</option>
+              {editing?.invoice.salespersonId && !salespeople.data?.some((p) => p.id === editing.invoice.salespersonId) && (
+                <option value={editing.invoice.salespersonId}>{editing.invoice.salespersonName}</option>
+              )}
+              {salespeople.data?.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name}
                 </option>
@@ -452,22 +560,29 @@ function Till({ current }: { current: Current & { shift: ShiftSummary } }) {
           </div>
         </div>
 
+        {!editing && <VoucherPanel customer={customer} active={voucher} onActivate={setVoucher} total={calc ? Number(calc.grandTotal.toFixed(2)) : 0} />}
+
         <div className="rounded-xl bg-olive p-4 text-beige dark:bg-gold dark:text-page">
-          <p className="text-sm opacity-80">{t('pos.net')}</p>
-          <p className="text-4xl font-bold tabular">{formatMoney(calc?.grandTotal.toFixed(2) ?? 0, locale)}</p>
+          <p className="text-sm opacity-80">{voucherUsed > 0 || credit > 0 ? t('vouchers.toPay') : t('pos.net')}</p>
+          <p className="text-4xl font-bold tabular">{formatMoney(toPay, locale)}</p>
+          {voucherUsed > 0 && (
+            <p className="text-xs opacity-80">
+              {t('pos.net')} {formatMoney(calc?.grandTotal.toFixed(2) ?? 0, locale)} − {t('vouchers.voucher')} {formatMoney(voucherUsed, locale)}
+            </p>
+          )}
         </div>
 
         <div className="mt-auto grid gap-2">
           <Button size="lg" className="h-14 text-lg" disabled={!lines.length || !calc} onClick={() => setDialog('pay')}>
             <Banknote />
-            {t('pos.pay')}
+            {t(editing ? 'pos.saveEdit' : 'pos.pay')}
           </Button>
           <div className="grid grid-cols-3 gap-2">
-            <Button variant="outline" disabled={!lines.length || hold.isPending} onClick={() => hold.mutate()}>
+            <Button variant="outline" disabled={!lines.length || hold.isPending || !!editing} onClick={() => hold.mutate()}>
               <PauseCircle />
               {t('pos.hold')}
             </Button>
-            <Button variant="outline" onClick={() => setDialog('held')}>
+            <Button variant="outline" disabled={!!editing} onClick={() => setDialog('held')}>
               {t('pos.held')}
             </Button>
             <Button variant="outline" disabled={!lines.length} onClick={() => setDialog('clear')}>
@@ -477,9 +592,33 @@ function Till({ current }: { current: Current & { shift: ShiftSummary } }) {
         </div>
       </aside>
 
-      {dialog === 'pay' && calc && (
+      {dialog === 'pay' && calc && editing && (
         <PayDialog
-          total={calc.grandTotal.toFixed(2)}
+          total={toPay.toFixed(2)}
+          voucher={voucher ? { code: voucher.code, used: voucherUsed, forfeited: Math.max(0, Number(voucher.amount) - voucherUsed) } : null}
+          editing={editing}
+          build={(payments, _token, extra) => ({
+            editCount: editing.invoice.editCount,
+            lines: lines.map((l) => ({ itemId: l.itemId ?? null, variantId: l.variantId, quantity: l.quantity, unitPrice: l.unitPrice, discount: lineDiscount(l) })),
+            invoiceDiscount: invDisc.value ? invDisc : null,
+            customer: customer ? { id: customer.id ?? null, name: customer.name || null, phone: customer.phone || null } : null,
+            salespersonId: salespersonId || null,
+            payments,
+            ...extra,
+          })}
+          idempotencyKey={idemKey.current}
+          onClose={() => setDialog(null)}
+          onSold={(inv) => {
+            setDialog(null);
+            setSold(inv);
+            for (const k of ['pos-current', 'invoice', 'invoices', 'products', 'product', 'vouchers']) void qc.invalidateQueries({ queryKey: [k] });
+          }}
+        />
+      )}
+      {dialog === 'pay' && calc && !editing && (
+        <PayDialog
+          total={toPay.toFixed(2)}
+          voucher={voucher ? { code: voucher.code, used: voucherUsed, forfeited: Math.max(0, Number(voucher.amount) - voucherUsed) } : null}
           build={(payments, approvalToken) => ({
             lines: lines.map((l) => ({ variantId: l.variantId, quantity: l.quantity, discount: l.discountPct ? { type: 'PERCENT', value: l.discountPct } : null })),
             invoiceDiscount: invDisc.value ? invDisc : null,
@@ -487,6 +626,7 @@ function Till({ current }: { current: Current & { shift: ShiftSummary } }) {
             ...(salespersonId ? { salespersonId } : {}),
             payments,
             approvalToken,
+            voucherCode: voucher?.code ?? null,
             heldInvoiceId: heldId,
           })}
           idempotencyKey={idemKey.current}
@@ -519,8 +659,8 @@ function Till({ current }: { current: Current & { shift: ShiftSummary } }) {
       <ConfirmDialog
         open={dialog === 'clear'}
         onOpenChange={(o) => !o && setDialog(null)}
-        title={t('pos.clear')}
-        description={t('pos.clearConfirm')}
+        title={t(editing ? 'pos.cancelEdit' : 'pos.clear')}
+        description={t(editing ? 'pos.cancelEditConfirm' : 'pos.clearConfirm')}
         confirmLabel={t('common.yes')}
         cancelLabel={t('common.no')}
         destructive
@@ -532,6 +672,7 @@ function Till({ current }: { current: Current & { shift: ShiftSummary } }) {
       {sold && (
         <SoldDialog
           invoice={sold}
+          edited={!!editing}
           onNew={() => {
             setSold(null);
             reset();
@@ -542,15 +683,59 @@ function Till({ current }: { current: Current & { shift: ShiftSummary } }) {
   );
 }
 
+/**
+ * The invoice-number box, as in the old system: shows the number the next invoice will get. An admin can type the
+ * number of an issued invoice and press Enter to open it for editing. It only searches; it never changes a number.
+ */
+function InvoiceNumberBox({ next, editing, canEdit, onOpen }: { next: string; editing: string | null; canEdit: boolean; onOpen: (number: string) => void }) {
+  const { t } = useTranslation();
+  const [text, setText] = useState('');
+  useEffect(() => setText(''), [editing]);
+  return (
+    <label className="inline-flex items-center gap-1.5 rounded-md border border-stone-300 bg-tint/30 px-2 py-0.5" title={t(canEdit ? 'pos.invoiceNoEditHint' : 'pos.invoiceNoHint')}>
+      <span className="text-xs text-stone-500">{t('pos.invoiceNo')}</span>
+      {canEdit ? (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (text.trim()) onOpen(text.trim());
+            setText('');
+          }}
+        >
+          <input
+            dir="ltr"
+            data-testid="pos-next-number"
+            aria-label={t('pos.invoiceNo')}
+            autoComplete="off"
+            className="w-32 bg-transparent font-semibold tabular outline-none placeholder:text-current placeholder:opacity-100"
+            placeholder={editing ?? next}
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+          />
+        </form>
+      ) : (
+        <span className="font-semibold tabular" dir="ltr" data-testid="pos-next-number">
+          {next}
+        </span>
+      )}
+    </label>
+  );
+}
+
 function PayDialog({
   total,
+  voucher,
+  editing,
   build,
   idempotencyKey,
   onClose,
   onSold,
 }: {
   total: string;
-  build: (payments: { methodId: string; amount: string; reference?: string | null }[], approvalToken: string | null) => object;
+  voucher: { code: string; used: number; forfeited: number } | null;
+  /** Set when saving an edit: the rows start from how the invoice was paid. */
+  editing?: InvoiceForEdit;
+  build: (payments: { methodId: string; amount: string; reference?: string | null }[], approvalToken: string | null, extra: { cashAccountId?: string | null; reason?: string | null }) => object;
   idempotencyKey: string;
   onClose: () => void;
   onSold: (inv: Invoice) => void;
@@ -559,7 +744,13 @@ function PayDialog({
   const locale = i18n.language as Locale;
   const methods = usePaymentMethods();
   const cashId = methods.data?.find((m) => m.kind === 'CASH')?.id;
-  const [rows, setRows] = useState<{ methodId: string; amount: string; reference: string }[]>([]);
+  const [rows, setRows] = useState<{ methodId: string; amount: string; reference: string }[]>(() => {
+    const paid = (editing?.invoice.payments ?? []).map((p) => ({ methodId: p.method.id, amount: p.amount, reference: p.reference ?? '' }));
+    // Paid one way: the new total is simply paid the same way.
+    return paid.length === 1 ? [{ ...paid[0]!, amount: total }] : paid;
+  });
+  const [cashAccountId, setCashAccountId] = useState(editing?.cashAccountId ?? '');
+  const [reason, setReason] = useState('');
   const [approval, setApproval] = useState<{ reason: string } | null>(null);
   const [token, setToken] = useState<string | null>(null);
   useEffect(() => {
@@ -572,11 +763,11 @@ function PayDialog({
   const change = Math.max(0, paid - due);
   const sell = useMutation({
     mutationFn: (approvalToken: string | null) =>
-      api.post<Invoice>('/pos/invoices', build(rows.filter((r) => Number(r.amount) > 0).map((r) => ({ methodId: r.methodId, amount: r.amount, reference: r.reference || null })), approvalToken), {
+      api.post<Invoice>(editing ? `/invoices/${editing.invoice.id}/edit` : '/pos/invoices', build(rows.filter((r) => Number(r.amount) > 0).map((r) => ({ methodId: r.methodId, amount: r.amount, reference: r.reference || null })), approvalToken, { cashAccountId: cashAccountId || null, reason: reason || null }), {
         'Idempotency-Key': idempotencyKey,
       }),
     onSuccess: (inv) => {
-      toast.success(t('pos.sold', { number: inv.number }));
+      toast.success(t(editing ? 'pos.edited' : 'pos.sold', { number: inv.number }));
       onSold(inv);
     },
     onError: (e) => {
@@ -584,13 +775,30 @@ function PayDialog({
       else errorToast(e, t('common.error'));
     },
   });
+  // Editing: what the customer still pays or gets back, compared with what they paid on the issued invoice.
+  const already = editing ? editing.invoice.payments.reduce((a, p) => a + Number(p.amount), 0) : 0;
+  const difference = editing ? Math.round((due - already) * 100) / 100 : 0;
   const methodName = (m?: PaymentMethod) => (m ? (locale === 'en' ? m.nameEn : m.nameAr) : '');
 
   return (
     <Dialog open onOpenChange={(o) => !o && !sell.isPending && onClose()}>
       <DialogContent className="max-w-xl">
         <DialogHeader>
-          <DialogTitle>{t('pos.payTitle', { total: formatMoney(total, locale) })}</DialogTitle>
+          <DialogTitle>{editing ? t('pos.saveEditTitle', { number: editing.invoice.number }) : t('pos.payTitle', { total: formatMoney(total, locale) })}</DialogTitle>
+          {editing && (
+            <DialogDescription>
+              {t('pos.editTotals', { before: formatMoney(already, locale), after: formatMoney(due, locale) })}
+              {difference !== 0 && (
+                <strong className={cn('block', difference < 0 ? 'text-red-700' : 'text-sage')}>{t(difference < 0 ? 'pos.giveBack' : 'pos.collectMore', { amount: formatMoney(Math.abs(difference), locale) })}</strong>
+              )}
+            </DialogDescription>
+          )}
+          {voucher && (
+            <DialogDescription>
+              {t('vouchers.payNote', { code: voucher.code, amount: formatMoney(voucher.used, locale) })}
+              {voucher.forfeited > 0 && <span className="block text-red-700">{t('vouchers.forfeitWarning', { amount: formatMoney(voucher.forfeited, locale) })}</span>}
+            </DialogDescription>
+          )}
         </DialogHeader>
         <form
           className="grid gap-4"
@@ -630,7 +838,9 @@ function PayDialog({
                     value={r.amount}
                     onChange={(e) => setRows((rs) => rs.map((x, j) => (j === n ? { ...x, amount: e.target.value } : x)))}
                   />
-                  {m?.kind !== 'CASH' ? (
+                  {m?.kind === 'CARD' ? (
+                    <span />
+                  ) : m?.kind !== 'CASH' ? (
                     <Input dir="ltr" placeholder={t('pos.reference')} value={r.reference} onChange={(e) => setRows((rs) => rs.map((x, j) => (j === n ? { ...x, reference: e.target.value } : x)))} />
                   ) : (
                     <div className="flex gap-1">
@@ -648,6 +858,24 @@ function PayDialog({
               );
             })}
           </div>
+          {editing && (
+            <div className="grid gap-3 sm:grid-cols-2">
+              {rows.some((r) => r.methodId === cashId) && (
+                <Field label={t('pos.cashBox')}>
+                  <Select value={cashAccountId} onChange={(e) => setCashAccountId(e.target.value)}>
+                    {editing.cashBoxes.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+              )}
+              <Field label={t('pos.editReason')}>
+                <Input value={reason} maxLength={300} onChange={(e) => setReason(e.target.value)} />
+              </Field>
+            </div>
+          )}
           <div className="grid grid-cols-3 gap-2 text-center">
             {[
               [t('pos.paid'), paid, ''],
@@ -665,7 +893,7 @@ function PayDialog({
               {t('common.cancel')}
             </Button>
             <Button type="submit" size="lg" disabled={remaining > 0 || sell.isPending}>
-              {t('pos.confirm')}
+              {t(editing ? 'pos.confirmEdit' : 'pos.confirm')}
             </Button>
           </DialogFooter>
         </form>
@@ -685,7 +913,7 @@ function PayDialog({
   );
 }
 
-function SoldDialog({ invoice, onNew }: { invoice: Invoice; onNew: () => void }) {
+function SoldDialog({ invoice, edited, onNew }: { invoice: Invoice; edited: boolean; onNew: () => void }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language as Locale;
   const settings = useReceiptSettings();
@@ -718,7 +946,7 @@ function SoldDialog({ invoice, onNew }: { invoice: Invoice; onNew: () => void })
     <Dialog open onOpenChange={(o) => !o && onNew()}>
       <DialogContent className="max-w-md">
         <DialogHeader>
-          <DialogTitle>{t('pos.sold', { number: invoice.number })}</DialogTitle>
+          <DialogTitle>{t(edited ? 'pos.edited' : 'pos.sold', { number: invoice.number })}</DialogTitle>
           {Number(invoice.changeDue) > 0 && (
             <DialogDescription className="text-2xl font-bold text-sage">
               {t('pos.change')}: {formatMoney(invoice.changeDue, locale)}
@@ -861,5 +1089,111 @@ function CustomerDialog({ value, onClose, onChange }: { value: CustomerRef | nul
         </form>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/**
+ * The customer's purchase vouchers at the till (owner's rule): shown as soon as the customer is known, applied only
+ * when the cashier presses "activate". A code can also be typed or scanned for a voucher of another person.
+ */
+function VoucherPanel({
+  customer,
+  active,
+  onActivate,
+  total,
+}: {
+  customer: CustomerRef | null;
+  active: { code: string; amount: string } | null;
+  onActivate: (v: { code: string; amount: string } | null) => void;
+  total: number;
+}) {
+  const { t, i18n } = useTranslation();
+  const locale = i18n.language as Locale;
+  const [typing, setTyping] = useState(false);
+  const [code, setCode] = useState('');
+  const qs = new URLSearchParams();
+  if (customer?.id) qs.set('customerId', customer.id);
+  if (customer?.phone) qs.set('phone', customer.phone);
+  const available = useQuery({
+    queryKey: ['vouchers', 'available', qs.toString()],
+    queryFn: ({ signal }) => api.get<PurchaseVoucher[]>(`/vouchers/available?${qs}`, signal),
+    enabled: qs.size > 0,
+  });
+  const lookup = useMutation({
+    mutationFn: (c: string) => api.get<PurchaseVoucher & { usable: boolean }>(`/vouchers/code/${encodeURIComponent(c.trim())}`),
+    onSuccess: (v) => {
+      if (!v.usable) return void toast.error(t(`vouchers.notUsable_${v.status}`, { code: v.code }));
+      onActivate({ code: v.code, amount: v.amount });
+      setTyping(false);
+      setCode('');
+    },
+    onError: (e) => errorToast(e, t('common.error')),
+  });
+  const list = (available.data ?? []).filter((v) => v.code !== active?.code);
+
+  if (active) {
+    const forfeited = Math.max(0, Number(active.amount) - total);
+    return (
+      <div className="grid gap-1 rounded-lg border border-gold bg-gold/10 p-2.5 text-sm">
+        <div className="flex items-center gap-3">
+          <span className="grid size-9 shrink-0 place-items-center rounded-full bg-gold text-white">
+            <Ticket className="size-4" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <p className="text-xs font-medium text-gold">{t('vouchers.active')}</p>
+            <p className="text-base font-bold tabular">− {formatMoney(Math.min(Number(active.amount), total || Number(active.amount)), locale)}</p>
+            <p dir="ltr" className="text-end font-mono text-xs text-stone-500">{active.code}</p>
+          </div>
+          <Button size="sm" variant="ghost" className="text-red-700" onClick={() => onActivate(null)}>
+            <X />
+            {t('vouchers.deactivate')}
+          </Button>
+        </div>
+        {forfeited > 0 && total > 0 && <p className="text-xs text-red-700">{t('vouchers.forfeitWarning', { amount: formatMoney(forfeited, locale) })}</p>}
+      </div>
+    );
+  }
+  return (
+    <div className="grid gap-1 text-sm">
+      {list.map((v) => (
+        <div key={v.id} className="flex items-center gap-3 rounded-lg border border-dashed border-gold bg-gold/5 p-2.5">
+          <span className="grid size-9 shrink-0 place-items-center rounded-full bg-gold/15 text-gold">
+            <Ticket className="size-4" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <p className="text-xs text-stone-500">{t('vouchers.customerHas')}</p>
+            <p className="text-base font-bold tabular">{formatMoney(v.amount, locale)}</p>
+            <p className="truncate text-xs text-stone-500">
+              <span dir="ltr" className="font-mono">{v.code}</span> · {t('vouchers.until', { date: formatDate(v.expiresAt, locale) })}
+            </p>
+          </div>
+          <Button size="sm" onClick={() => onActivate({ code: v.code, amount: v.amount })}>
+            {t('vouchers.activate')}
+          </Button>
+        </div>
+      ))}
+      {typing ? (
+        <form
+          className="flex gap-1"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (code.trim().length >= 4) lookup.mutate(code);
+          }}
+        >
+          <Input autoFocus dir="ltr" className="h-8 font-mono uppercase" placeholder="SV-XXXX-XXXX" value={code} onChange={(e) => setCode(e.target.value)} />
+          <Button size="sm" type="submit" disabled={lookup.isPending || code.trim().length < 4}>
+            {t('vouchers.activate')}
+          </Button>
+          <Button size="sm" type="button" variant="ghost" onClick={() => setTyping(false)}>
+            <X />
+          </Button>
+        </form>
+      ) : (
+        <button type="button" className="flex items-center gap-1 self-start text-xs text-gold hover:underline" onClick={() => setTyping(true)}>
+          <Ticket className="size-3.5" />
+          {t('vouchers.enterCode')}
+        </button>
+      )}
+    </div>
   );
 }

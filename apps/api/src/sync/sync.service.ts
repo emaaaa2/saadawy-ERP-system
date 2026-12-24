@@ -7,11 +7,13 @@ import { auditCtx, RequirePermission } from '../auth/decorators';
 import { AppError } from '../common/errors';
 import { conflict, notFound, parse, uuid } from '../common/validation';
 import { env } from '../config/env';
+import { VouchersService } from '../pos/vouchers.service';
 import { maintenance, SYSTEM_ACTOR } from '../common/system';
 import { PrismaService } from '../prisma/prisma.service';
 import { SettingsService, type SettingValue } from '../settings/settings.service';
 import { OrdersService } from '../shipping/orders.service';
-import { FakeWebsite, OfflineError, SupabaseAdapter, type WebsiteAdapter, type WebsiteOrder } from './website.adapter';
+import { FakeWebsite, OfflineError, type WebsiteAdapter, type WebsiteOrder } from './website.adapter';
+import { WebsiteLink } from './website.link';
 
 export const DEST = 'WEBSITE';
 export { SYSTEM_ACTOR };
@@ -33,7 +35,6 @@ export function websiteStatus(status: string): 'confirmed' | 'delivered' | 'canc
 @Injectable()
 export class SyncService {
   private readonly log = new Logger('Sync');
-  private adapter: WebsiteAdapter | null;
   private running: Promise<unknown> | null = null;
 
   constructor(
@@ -41,15 +42,17 @@ export class SyncService {
     private readonly settings: SettingsService,
     private readonly orders: OrdersService,
     private readonly audit: AuditService,
-  ) {
-    const e = env();
-    if (e.WEBSITE_ADAPTER === 'fake' && e.NODE_ENV !== 'production') this.adapter = new FakeWebsite();
-    else this.adapter = e.WEBSITE_SUPABASE_URL && e.WEBSITE_SUPABASE_SERVICE_ROLE_KEY ? new SupabaseAdapter(e.WEBSITE_SUPABASE_URL, e.WEBSITE_SUPABASE_SERVICE_ROLE_KEY) : null;
+    private readonly link: WebsiteLink,
+    private readonly vouchers: VouchersService,
+  ) {}
+
+  private get adapter() {
+    return this.link.adapter;
   }
 
   /** Tests and demos plug in a fake website. */
   setAdapter(adapter: WebsiteAdapter | null) {
-    this.adapter = adapter;
+    this.link.set(adapter);
   }
 
   get configured() {
@@ -115,6 +118,8 @@ export class SyncService {
       const pulled = switches.pullOrders ? await this.pullOrders(adapter) : { received: 0, imported: 0, conflicts: 0 };
       const pushed = await this.pushPending(adapter, switches);
       if (pushed.offline) throw new OfflineError(pushed.offline);
+      // After the orders (a voucher used there is known by now) and their statuses (a cancelled order freed its voucher).
+      if (switches.vouchers) await this.vouchers.syncWebsite(adapter);
       await this.prisma.syncState.update({ where: { destination: DEST }, data: { lastSuccessAt: new Date(), lastError: null } });
       return { skipped: null, online: true, pulled, pushed };
     } catch (e) {
@@ -192,6 +197,7 @@ export class SyncService {
           shippingFee: String(o.shipping_fee ?? 0),
           websiteTotal: String(o.total ?? 0),
           notes: o.coupon_code ? `كوبون ${o.coupon_code}` : null,
+          voucher: o.voucher_code && Number(o.voucher_amount) > 0 ? { code: o.voucher_code, amount: String(o.voucher_amount) } : null,
         },
       );
       return finish('PROCESSED', r.conflict);

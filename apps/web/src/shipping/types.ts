@@ -70,6 +70,8 @@ export interface OrderDetail extends Omit<OrderRow, '_count'> {
   shippingCost: string | null;
   prepaidAmount: string;
   depositApplied: string;
+  voucherApplied: string;
+  voucher: { code: string; amount: string } | null;
   codAmount: string;
   costTotal: string;
   refundable: string;

@@ -577,7 +577,8 @@ export function OrderDetailPage() {
               {Number(o.discountTotal) > 0 && <Row label={t('orders.discount')} value={`−${money(o.discountTotal)}`} className="text-red-700" />}
               <Row label={t('orders.shippingFee')} value={money(o.shippingFee)} />
               <Row label={t('orders.grandTotal')} value={money(o.grandTotal)} className="text-base font-bold" />
-              {Number(o.prepaidAmount) > 0 && <Row label={t('orders.prepaid')} value={money(o.prepaidAmount)} className="text-sage" />}
+              {Number(o.voucherApplied) > 0 && <Row label={t('orders.voucher', { code: o.voucher?.code ?? '' })} value={money(o.voucherApplied)} className="text-sage" />}
+              {Number(o.prepaidAmount) > Number(o.voucherApplied) && <Row label={t('orders.prepaid')} value={money(Number(o.prepaidAmount) - Number(o.voucherApplied))} className="text-sage" />}
               {Number(o.codDue) > 0 && <Row label={t('orders.codDue')} value={money(o.codDue)} className="font-semibold" />}
               {!shipped && s !== 'CANCELLED' && <Row label={t('orders.remaining')} value={money(Number(o.grandTotal) - Number(o.prepaidAmount))} />}
               {Number(o.costTotal) > 0 && can('products.view_cost') && <Row label={t('orders.cost')} value={money(o.costTotal)} className="text-stone-500" />}

@@ -211,8 +211,8 @@ describe('finance: close, balance sheet, refunds', () => {
     // Days later the customer brings one back to the shop: a normal return on that invoice.
     const deviceId = (await owner.post('/devices', { code: 'C1', name: 'كاشير 1' })).body.id;
     expect((await owner.post('/shifts/open', { countedCash: '0' }).set('X-Device-Id', deviceId)).status).toBe(201);
-    // Change in the drawer for the refund: a transfer from the main box to this till's box.
-    const till = ((await owner.get('/treasury/accounts')).body as { id: string; name: string }[]).find((x) => x.name.includes('كاشير 1'))!.id;
+    // Change in the drawer for the refund: a transfer from the main box to the cashier's own box.
+    const till = (await prisma.shift.findFirstOrThrow({ where: { deviceId, status: 'OPEN' } })).cashAccountId;
     expect((await owner.post('/treasury/vouchers', { type: 'TRANSFER', fromAccountId: mainBox, toAccountId: till, amount: '500', description: 'فكة للدرج' })).status).toBe(201);
     const inv = (await owner.get(`/invoices/${d.body.invoiceId}`)).body;
     const stockBefore = (await prisma.inventoryBalance.aggregate({ where: { variantId }, _sum: { onHand: true } }))._sum?.onHand;

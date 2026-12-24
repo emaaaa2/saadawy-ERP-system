@@ -23,6 +23,7 @@ export const ACCOUNTS = {
   SALARIES_PAYABLE: '2200',
   EXCHANGE_CLEARING: '2300',
   CUSTOMER_DEPOSITS: '2400',
+  PURCHASE_VOUCHERS: '2500',
   EQUITY: '3000',
   OPENING_BALANCES: '3100',
   OWNER_DRAWINGS: '3200',
@@ -41,6 +42,7 @@ export const ACCOUNTS = {
   SALARIES: '5400',
   SHIPPING_FEES: '5500',
   SHIFT_SHORTAGE: '5600',
+  VOUCHER_GIFTS: '5700',
 } as const;
 
 const CHART: { code: string; parent?: string; type: LedgerAccountType; ar: string; en: string }[] = [
@@ -56,6 +58,7 @@ const CHART: { code: string; parent?: string; type: LedgerAccountType; ar: strin
   { code: ACCOUNTS.SALARIES_PAYABLE, parent: ACCOUNTS.LIABILITIES, type: 'LIABILITY', ar: 'مرتبات مستحقة', en: 'Salaries payable' },
   { code: ACCOUNTS.EXCHANGE_CLEARING, parent: ACCOUNTS.LIABILITIES, type: 'LIABILITY', ar: 'تسويات الاستبدال', en: 'Exchange clearing' },
   { code: ACCOUNTS.CUSTOMER_DEPOSITS, parent: ACCOUNTS.LIABILITIES, type: 'LIABILITY', ar: 'مدفوعات مقدمة من العملاء', en: 'Customer deposits' },
+  { code: ACCOUNTS.PURCHASE_VOUCHERS, parent: ACCOUNTS.LIABILITIES, type: 'LIABILITY', ar: 'قسائم شراء للعملاء', en: 'Customer purchase vouchers' },
   { code: ACCOUNTS.EQUITY, type: 'EQUITY', ar: 'حقوق الملكية', en: 'Equity' },
   { code: ACCOUNTS.OPENING_BALANCES, parent: ACCOUNTS.EQUITY, type: 'EQUITY', ar: 'رأس المال والأرصدة الافتتاحية', en: 'Capital & opening balances' },
   { code: ACCOUNTS.OWNER_DRAWINGS, parent: ACCOUNTS.EQUITY, type: 'EQUITY', ar: 'مسحوبات المالك', en: 'Owner drawings' },
@@ -74,6 +77,7 @@ const CHART: { code: string; parent?: string; type: LedgerAccountType; ar: strin
   { code: ACCOUNTS.SALARIES, parent: ACCOUNTS.EXPENSES, type: 'EXPENSE', ar: 'المرتبات', en: 'Salaries' },
   { code: ACCOUNTS.SHIPPING_FEES, parent: ACCOUNTS.EXPENSES, type: 'EXPENSE', ar: 'رسوم وعمولات الشحن', en: 'Shipping fees & commissions' },
   { code: ACCOUNTS.SHIFT_SHORTAGE, parent: ACCOUNTS.EXPENSES, type: 'EXPENSE', ar: 'عجز الورديات', en: 'Shift shortage' },
+  { code: ACCOUNTS.VOUCHER_GIFTS, parent: ACCOUNTS.EXPENSES, type: 'EXPENSE', ar: 'قسائم شراء مجانية (هدايا وتعويضات)', en: 'Free purchase vouchers (gifts & compensation)' },
 ];
 
 export async function seedChartOfAccounts(prisma: PrismaClient | Tx) {

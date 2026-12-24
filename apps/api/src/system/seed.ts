@@ -12,6 +12,10 @@ import { seedChartOfAccounts } from '../finance/ledger';
  * - document sequences exist with their starting numbers.
  */
 export async function seedSystemData(prisma: PrismaClient | Prisma.TransactionClient) {
+  // A permission added in a later version reaches the existing system roles that list it by default (e.g. the owner
+  // gets "issue purchase vouchers"); roles an owner edited keep everything else as they set it.
+  const known = new Set((await prisma.permission.findMany({ select: { key: true } })).map((p) => p.key));
+  const added = known.size ? ALL_PERMISSIONS.filter((k) => !known.has(k)) : [];
   for (const key of ALL_PERMISSIONS) {
     const p = PERMISSIONS[key];
     await prisma.permission.upsert({
@@ -34,7 +38,11 @@ export async function seedSystemData(prisma: PrismaClient | Prisma.TransactionCl
           permissions: { create: def.permissions.map((permissionKey) => ({ permissionKey })) },
         },
       });
-    } else if (roleKey === 'SUPER_ADMIN') {
+    } else if (added.length && roleKey !== 'SUPER_ADMIN') {
+      const grant = added.filter((k) => def.permissions.includes(k));
+      if (grant.length) await prisma.rolePermission.createMany({ data: grant.map((permissionKey) => ({ roleId: existing.id, permissionKey })), skipDuplicates: true });
+    }
+    if (existing && roleKey === 'SUPER_ADMIN') {
       await prisma.rolePermission.createMany({
         data: ALL_PERMISSIONS.map((permissionKey) => ({ roleId: existing.id, permissionKey })),
         skipDuplicates: true,

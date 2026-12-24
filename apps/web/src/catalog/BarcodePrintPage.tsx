@@ -28,7 +28,7 @@ interface QueueItem extends Picked {
 }
 
 /** Real Code 128 (R09) rendered as SVG and scaled uniformly, so it stays readable by any scanner. */
-function Code128({ value, heightMm }: { value: string; heightMm: number }) {
+function Code128({ value, height }: { value: string; height: string }) {
   const ref = useRef<SVGSVGElement>(null);
   useLayoutEffect(() => {
     if (!ref.current) return;
@@ -42,7 +42,7 @@ function Code128({ value, heightMm }: { value: string; heightMm: number }) {
       ref.current.removeAttribute('height');
     }
   }, [value]);
-  return <svg ref={ref} style={{ width: '100%', height: `${heightMm}mm`, display: 'block' }} />;
+  return <svg ref={ref} style={{ width: '100%', height, display: 'block' }} />;
 }
 
 export function Sticker({ item, s, locale }: { item: QueueItem; s: LabelSettings; locale: Locale }) {
@@ -56,14 +56,56 @@ export function Sticker({ item, s, locale }: { item: QueueItem; s: LabelSettings
     <>
       {s.showLogo && <img src="/brand/logo-trimmed.svg" alt="" style={{ height: `${s.fontSizePt * 0.9}mm`, width: 'auto', filter: 'grayscale(1) contrast(2)' }} />}
       {s.showBrandName && <div style={{ ...textStyle, fontWeight: 700, letterSpacing: '0.04em' }}>{s.brandText}</div>}
-      {s.showProductName && <div style={{ ...textStyle, overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis', maxWidth: '100%' }}>{name}</div>}
+      {/* Up to two lines, so long names fit narrow stickers (e.g. 2.8 cm) instead of being cut after a few words. */}
+      {s.showProductName && <div style={{ ...textStyle, overflow: 'hidden', display: '-webkit-box', WebkitBoxOrient: 'vertical', WebkitLineClamp: 2, overflowWrap: 'anywhere', maxWidth: '100%' }}>{name}</div>}
       {s.showVariant && vl && <div style={{ ...textStyle, overflow: 'hidden', whiteSpace: 'nowrap' }}>{vl}</div>}
     </>
   );
-  const bottomLine = (
-    <div style={{ ...textStyle, display: 'flex', justifyContent: 'space-between', width: '100%', direction: 'ltr' }}>
-      {s.showCode ? <span>{internal}</span> : <span />}
-      {s.showPrice && <span style={{ fontWeight: 700 }}>{formatMoney(item.variant.salePrice, locale)}</span>}
+  const fullName = s.showVariant && vl ? `${name} — ${vl}` : name;
+  // Long names print a little smaller, so they fit on two lines.
+  const nameSize = s.fontSizePt * (fullName.length > 40 ? 0.7 : fullName.length > 26 ? 0.8 : 1);
+  const dots = <div style={{ borderTop: '0.35mm dotted #000', width: '92%', flexShrink: 0 }} />;
+  // The shop's old sticker: name between two dotted lines, barcode, then a big code (left) and the price (right).
+  const full = (
+    <div
+      style={{
+        width: '100%',
+        height: '100%',
+        boxSizing: 'border-box',
+        border: s.showBorder ? '0.2mm solid #000' : undefined,
+        padding: '0.6mm 1mm',
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: '0.6mm',
+      }}
+    >
+      {s.showLogo && <img src="/brand/logo-trimmed.svg" alt="" style={{ height: '4mm', width: 'auto', flexShrink: 0, filter: 'grayscale(1) contrast(2)' }} />}
+      {s.showBrandName && <div style={{ ...textStyle, fontSize: `${s.fontSizePt * 0.75}pt`, fontWeight: 700, flexShrink: 0 }}>{s.brandText}</div>}
+      {s.showProductName && (
+        <>
+          {dots}
+          <div style={{ fontSize: `${nameSize}pt`, lineHeight: 1.3, fontWeight: 700, flexShrink: 0, overflow: 'hidden', display: '-webkit-box', WebkitBoxOrient: 'vertical', WebkitLineClamp: 2, overflowWrap: 'anywhere', maxWidth: '100%' }}>
+            {fullName}
+          </div>
+          {dots}
+        </>
+      )}
+      {/* The barcode gives way when the text needs room; white space on both sides keeps it scannable. */}
+      <div style={{ flex: '1 1 0', minHeight: '4mm', maxHeight: `${s.barcodeHeightMm}mm`, width: '100%', boxSizing: 'border-box', padding: '0 1.5mm' }}>
+        <Code128 value={internal} height="100%" />
+      </div>
+      {(s.showCode || s.showPrice) && (
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', width: '100%', direction: 'ltr', flexShrink: 0, fontWeight: 700, lineHeight: 1.2, whiteSpace: 'nowrap' }}>
+          {s.showCode ? <span style={{ fontSize: `${s.fontSizePt * (internal.length > 8 ? 0.9 : 1.4)}pt` }}>{internal}</span> : <span />}
+          {s.showPrice && (
+            <span dir={locale === 'ar' ? 'rtl' : 'ltr'} style={{ fontSize: `${s.fontSizePt * 1.1}pt` }}>
+              {Number(item.variant.salePrice)} {locale === 'ar' ? 'ج.م' : 'EGP'}
+            </span>
+          )}
+        </div>
+      )}
     </div>
   );
   return (
@@ -87,11 +129,7 @@ export function Sticker({ item, s, locale }: { item: QueueItem; s: LabelSettings
       }}
     >
       {item.type === 'FULL' ? (
-        <>
-          {top}
-          <Code128 value={internal} heightMm={s.barcodeHeightMm} />
-          {bottomLine}
-        </>
+        full
       ) : (
         <>
           {/* Split sticker: top half = identity & price, bottom half = barcode — separated by a fold line. */}
@@ -101,7 +139,7 @@ export function Sticker({ item, s, locale }: { item: QueueItem; s: LabelSettings
           </div>
           <div style={{ borderTop: '0.2mm dashed #000', width: '100%' }} />
           <div style={{ height: '48%', display: 'flex', flexDirection: 'column', justifyContent: 'center', width: '100%' }}>
-            <Code128 value={internal} heightMm={Math.min(s.barcodeHeightMm, h * 0.3)} />
+            <Code128 value={internal} height={`${Math.min(s.barcodeHeightMm, h * 0.3)}mm`} />
             {s.showCode && <div style={{ ...textStyle, direction: 'ltr' }}>{internal}</div>}
           </div>
         </>
@@ -370,6 +408,7 @@ function LabelSettingsDialog({ value, onClose }: { value: LabelSettings; onClose
     ['showVariant', 'labels.showVariant'],
     ['showCode', 'labels.showCode'],
     ['showPrice', 'labels.showPrice'],
+    ['showBorder', 'labels.showBorder'],
   ];
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>

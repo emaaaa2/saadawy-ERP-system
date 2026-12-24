@@ -42,6 +42,47 @@ export async function requireOpenShift(tx: Tx, deviceId: string) {
 }
 
 /**
+ * The cashier's own cash box in a branch (old system: "خزنة كاشير (صابر)"), made the first time they open a shift there.
+ * Cash taken in a shift goes into the box of the user who opened it, whichever till device they sell on, so each
+ * cashier answers for their own drawer and the owner sees every cashier's balance on the cash page.
+ */
+export async function userCashBox(tx: Tx, user: { id: string }, branchId: string) {
+  const mine = await tx.financialAccount.findFirst({ where: { userId: user.id, branchId } });
+  if (mine) {
+    if (mine.status !== 'ACTIVE') throw conflict('CASH_BOX_INACTIVE', `خزنتك (${mine.name}) موقوفة — فعّلها من صفحة الخزن`);
+    return mine;
+  }
+  const u = await tx.user.findUniqueOrThrow({ where: { id: user.id }, select: { displayName: true } });
+  const box = await createFinancialAccount(tx, { branchId, name: `خزنة ${u.displayName}`, type: 'CASH_BOX' });
+  return tx.financialAccount.update({ where: { id: box.id }, data: { userId: user.id } });
+}
+
+export interface MethodCount {
+  methodId: string;
+  nameAr: string;
+  nameEn: string;
+  kind: string;
+  expected: string;
+  counted: string | null;
+  difference: string | null;
+}
+
+/**
+ * What each non-cash till method (wallet, InstaPay, each card machine) should show for a shift: what was taken in it
+ * minus what was refunded to it. These land in company-wide accounts, so the shift's own figures are the reference.
+ */
+async function nonCashExpected(db: Tx | PrismaService, shiftId: string) {
+  return db.$queryRaw<{ methodId: string; nameAr: string; nameEn: string; kind: string; expected: Prisma.Decimal }[]>`
+    SELECT m.id AS "methodId", m."nameAr", m."nameEn", m.kind::text,
+      COALESCE((SELECT SUM(p.amount) FROM payments p JOIN sales_invoices i ON i.id = p."invoiceId" WHERE i."shiftId" = ${shiftId}::uuid AND p."methodId" = m.id), 0)
+      - COALESCE((SELECT SUM(r."cashRefund") FROM returns r WHERE r."shiftId" = ${shiftId}::uuid AND r."refundAccountId" = m."financialAccountId"), 0) AS expected
+    FROM payment_methods m
+    WHERE m.kind IN ('E_WALLET', 'INSTAPAY', 'CARD') AND m."financialAccountId" IS NOT NULL
+      AND (m."isActive" OR EXISTS (SELECT 1 FROM payments p JOIN sales_invoices i ON i.id = p."invoiceId" WHERE i."shiftId" = ${shiftId}::uuid AND p."methodId" = m.id))
+    ORDER BY m."sortOrder"`;
+}
+
+/**
  * Posts a cash difference (opening or closing count): shortage → expense, overage → income, and the cash box
  * balance is aligned with what is physically in the drawer.
  */
@@ -76,7 +117,7 @@ export class ShiftsService {
     private readonly audit: AuditService,
   ) {}
 
-  /** Cashier device + its own cash box (R19 example: "خزنة الكاشير الأول"). */
+  /** Cashier device. Cash boxes belong to the cashiers (see userCashBox), not to the device. */
   async createDevice(user: AuthUser, ctx: AuditContext, input: { code: string; name: string; branchId?: string }) {
     return this.prisma.$transaction(async (tx) => {
       const branch = input.branchId
@@ -85,8 +126,7 @@ export class ShiftsService {
       if (!branch) throw notFound('الفرع');
       assertBranchAccess(user, branch.id);
       if (await tx.device.findUnique({ where: { code: input.code } })) throw conflict('CODE_TAKEN', 'كود الجهاز مستخدم', { fields: { code: 'كود الجهاز مستخدم' } });
-      const box = await createFinancialAccount(tx, { branchId: branch.id, name: `خزنة ${input.name}`, type: 'CASH_BOX' });
-      const d = await tx.device.create({ data: { code: input.code, name: input.name, kind: 'CASHIER', branchId: branch.id, cashAccountId: box.id } });
+      const d = await tx.device.create({ data: { code: input.code, name: input.name, kind: 'CASHIER', branchId: branch.id } });
       await this.audit.record(tx, { ...ctx, branchId: branch.id }, { action: 'device.create', entityType: 'Device', entityId: d.id, after: input });
       return d;
     });
@@ -115,9 +155,12 @@ export class ShiftsService {
   async open(user: AuthUser, ctx: AuditContext, deviceId: string | undefined, input: { countedCash: string; notes?: string | null }) {
     return this.prisma.$transaction(async (tx) => {
       const device = await requireDevice(tx, user, deviceId);
-      if (!device.cashAccountId) throw conflict('NO_CASH_BOX', 'الجهاز ليس له خزنة');
       if (await tx.shift.findFirst({ where: { deviceId: device.id, status: { in: ['OPEN', 'CLOSING'] } } })) throw conflict('SHIFT_OPEN', 'يوجد وردية مفتوحة على هذا الجهاز');
-      const box = await tx.financialAccount.findUniqueOrThrow({ where: { id: device.cashAccountId } });
+      const box = await userCashBox(tx, user, device.branchId);
+      // Lock the box: two devices opening for the same cashier at once must not both pass the check below.
+      await tx.$queryRaw`SELECT id FROM financial_accounts WHERE id = ${box.id}::uuid FOR UPDATE`;
+      const other = await tx.shift.findFirst({ where: { cashAccountId: box.id, status: { in: ['OPEN', 'CLOSING'] } }, include: { device: { select: { code: true } } } });
+      if (other) throw conflict('SHIFT_OPEN', `عندك وردية مفتوحة على جهاز ${other.device.code} — اقفلها الأول`);
       const counted = D(toMoney(input.countedCash).toFixed(2));
       const number = (await branchDocument(tx, 'SHF', device.branch.code)).formatted;
       const shift = await tx.shift.create({
@@ -173,16 +216,27 @@ export class ShiftsService {
       sales: { invoices: Number(sales?.invoices ?? 0), total: (sales?.total ?? D(0)).toFixed(2), discounts: (sales?.discounts ?? D(0)).toFixed(2) },
       refunds: { count: Number(refunds?.count ?? 0), total: (refunds?.total ?? D(0)).toFixed(2), cash: (refunds?.cash ?? D(0)).toFixed(2) },
       byMethod: byMethod.map((m) => ({ ...m, total: m.total.toFixed(2), count: Number(m.count) })),
+      // Non-cash methods to count at closing: live while open, as counted once closed.
+      methods:
+        s.status === 'OPEN' || !s.methodCounts
+          ? (await nonCashExpected(db, shiftId)).map((m): MethodCount => ({ ...m, expected: m.expected.toFixed(2), counted: null, difference: null }))
+          : (s.methodCounts as unknown as MethodCount[]),
     };
   }
 
   async current(user: AuthUser, deviceId: string | undefined) {
     const device = await requireDevice(this.prisma, user, deviceId);
     const open = await this.prisma.shift.findFirst({ where: { deviceId: device.id, status: 'OPEN' } });
-    return { device: { id: device.id, code: device.code, name: device.name, branchId: device.branchId, branchName: device.branch.nameAr }, shift: open ? await this.summary(open.id) : null };
+    // Before a shift opens, the till shows the box the cash will go into: the signed-in cashier's own.
+    const myBox = await this.prisma.financialAccount.findFirst({ where: { userId: user.id, branchId: device.branchId }, select: { id: true, name: true, balance: true } });
+    return {
+      device: { id: device.id, code: device.code, name: device.name, branchId: device.branchId, branchName: device.branch.nameAr },
+      shift: open ? await this.summary(open.id) : null,
+      myBox: myBox ? { ...myBox, balance: myBox.balance.toFixed(2) } : null,
+    };
   }
 
-  async close(user: AuthUser, ctx: AuditContext, shiftId: string, input: { countedCash: string; notes?: string | null }) {
+  async close(user: AuthUser, ctx: AuditContext, shiftId: string, input: z.infer<typeof countSchema>) {
     return this.prisma.$transaction(async (tx) => {
       const [locked] = await tx.$queryRaw<{ status: string }[]>`SELECT status FROM shifts WHERE id = ${shiftId}::uuid FOR UPDATE`;
       if (!locked) throw notFound('الوردية');
@@ -196,15 +250,33 @@ export class ShiftsService {
       const counted = D(toMoney(input.countedCash).toFixed(2));
       const difference = counted.minus(expected);
       const journalEntryId = await postCashDifference(tx, user, shift, difference, difference.isNegative() ? 'عجز وردية' : 'زيادة وردية');
+      // Wallet / InstaPay / card machines: what the cashier read off each, against what the shift took in it.
+      // Kept for the shift review; the money sits in company accounts, so no entry is booked here.
+      const given = new Map((input.methodCounts ?? []).map((c) => [c.methodId, c.counted]));
+      const methodCounts = (await nonCashExpected(tx, shiftId)).map((m): MethodCount => {
+        const c = given.get(m.methodId);
+        const countedM = c === undefined ? null : D(toMoney(c).toFixed(2));
+        return { ...m, expected: m.expected.toFixed(2), counted: countedM?.toFixed(2) ?? null, difference: countedM ? countedM.minus(m.expected).toFixed(2) : null };
+      });
       await tx.shift.update({
         where: { id: shiftId },
-        data: { status: 'CLOSED', expectedCash: expected, countedCash: counted, difference, closedById: user.id, closedAt: new Date(), journalEntryId, notes: input.notes ?? shift.notes },
+        data: {
+          status: 'CLOSED',
+          expectedCash: expected,
+          countedCash: counted,
+          difference,
+          methodCounts: methodCounts as unknown as Prisma.InputJsonValue,
+          closedById: user.id,
+          closedAt: new Date(),
+          journalEntryId,
+          notes: input.notes ?? shift.notes,
+        },
       });
       await this.audit.record(tx, { ...ctx, branchId: shift.branchId, deviceId: shift.deviceId }, {
         action: 'shift.close',
         entityType: 'Shift',
         entityId: shiftId,
-        after: { expected: expected.toFixed(2), counted: counted.toFixed(2), difference: difference.toFixed(2) },
+        after: { expected: expected.toFixed(2), counted: counted.toFixed(2), difference: difference.toFixed(2), methods: methodCounts.map((m) => ({ method: m.nameAr, expected: m.expected, counted: m.counted })) },
       });
       return this.summary(shiftId, tx);
     });
@@ -245,7 +317,12 @@ export class ShiftsService {
 }
 
 const deviceSchema = z.object({ code: z.string().trim().regex(/^[A-Za-z0-9-]{1,20}$/, 'كود الجهاز: حروف إنجليزية وأرقام'), name: z.string().trim().min(2).max(60), branchId: z.string().uuid().optional() });
-const countSchema = z.object({ countedCash: moneyStr, notes: z.string().trim().max(300).optional().nullable() });
+const countSchema = z.object({
+  countedCash: moneyStr,
+  notes: z.string().trim().max(300).optional().nullable(),
+  /** Closing only: what each non-cash method (wallet, InstaPay, card machine) shows for the shift. */
+  methodCounts: z.array(z.object({ methodId: z.string().uuid(), counted: moneyStr })).max(20).optional(),
+});
 
 @Controller()
 export class ShiftsController {

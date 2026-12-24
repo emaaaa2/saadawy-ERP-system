@@ -1,6 +1,6 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { dec, money as toMoney } from '@saadawy/shared';
+import { dec, money as toMoney, normalizeEgyptPhone } from '@saadawy/shared';
 import { z } from 'zod';
 import { AuditContext, AuditService } from '../audit/audit.service';
 import { assertBranchAccess } from '../auth/auth.guard';
@@ -16,9 +16,19 @@ import { SettingsService } from '../settings/settings.service';
 import { verifyOverride } from './override';
 import { SalesService, saleLineSchema, paymentLineSchema } from './sales.service';
 import { requireDevice, requireOpenShift } from './shifts.service';
+import { VouchersService, voucherCustomerSchema } from './vouchers.service';
 
 type Tx = Prisma.TransactionClient;
 const D = (v: { toString(): string } | string | number) => new Prisma.Decimal(v.toString());
+
+/** Refund as a purchase voucher instead of money (customer's choice at the counter). */
+const refundVoucherSchema = z
+  .object({
+    expiresAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'تاريخ غير صحيح'),
+    customer: voucherCustomerSchema.optional().nullable(),
+  })
+  .optional()
+  .nullable();
 
 export const returnSchema = z.object({
   invoiceId: z.string().uuid(),
@@ -34,6 +44,7 @@ export const returnSchema = z.object({
   reason: z.string().trim().min(3, 'اكتب سبب المرتجع').max(300),
   /** How money is given back (default: cash from this cashier's shift). */
   refundMethodId: z.string().uuid().optional().nullable(),
+  refundVoucher: refundVoucherSchema,
   /** Exchange (R12): new items taken instead; the returned value is applied to them first. */
   exchange: z
     .object({
@@ -45,9 +56,20 @@ export const returnSchema = z.object({
   approvalToken: z.string().max(2000).optional().nullable(),
 });
 
+export const listReturnsSchema = z.object({
+  /** Return number, invoice number, or customer name / phone. */
+  q: z.string().trim().max(60).optional(),
+  kind: z.enum(['FULL', 'PARTIAL', 'EXCHANGE', 'CANCEL']).optional(),
+  from: z.coerce.date().optional(),
+  to: z.coerce.date().optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(200).default(25),
+});
+
 export const cancelSchema = z.object({
   reason: z.string().trim().min(3, 'اكتب سبب الإلغاء').max(300),
   refundMethodId: z.string().uuid().optional().nullable(),
+  refundVoucher: refundVoucherSchema,
   approvalToken: z.string().max(2000).optional().nullable(),
 });
 
@@ -58,6 +80,7 @@ export class ReturnsService {
     private readonly audit: AuditService,
     private readonly sales: SalesService,
     private readonly settings: SettingsService,
+    private readonly vouchers: VouchersService,
   ) {}
 
   /** Money from the refund method: cash from the open shift's box, otherwise the method's account. */
@@ -87,7 +110,7 @@ export class ReturnsService {
     if (!locked) throw notFound('الفاتورة');
     if (locked.status !== 'POSTED') throw conflict('INVOICE_STATE', 'لا يمكن عمل مرتجع على هذه الفاتورة');
     assertBranchAccess(user, locked.branchId);
-    const invoice = await tx.salesInvoice.findUniqueOrThrow({ where: { id: input.invoiceId }, include: { items: true, branch: true, returns: { include: { items: true } } } });
+    const invoice = await tx.salesInvoice.findUniqueOrThrow({ where: { id: input.invoiceId }, include: { items: true, branch: true, returns: { include: { items: true } }, voucher: true } });
     // Return window (POS settings): past it, a supervisor has to approve, even for users who may process returns.
     const { returnWindowDays } = await this.settings.get('pos.rules', tx);
     if (returnWindowDays > 0 && invoice.postedAt) {
@@ -188,12 +211,39 @@ export class ReturnsService {
       const ex = await tx.salesInvoice.findUniqueOrThrow({ where: { id: exchangeInvoiceId } });
       credit = ex.creditTotal;
     }
-    const cashRefund = refundTotal.minus(credit);
+    const owed = refundTotal.minus(credit); // what the customer gets back (negative: the exchange costs more)
+    // The part of the invoice a purchase voucher paid never comes back as money: it returns as a new voucher.
+    const voucherPaidLeft = invoice.voucherApplied.minus(invoice.returns.reduce((s, r) => s.plus(r.voucherRefund), D(0)));
+    const mustVoucher = owed.greaterThan(0) && voucherPaidLeft.greaterThan(0) ? (owed.lessThan(voucherPaidLeft) ? owed : voucherPaidLeft) : D(0);
+    const voucherRefund = owed.greaterThan(0) && input.refundVoucher ? owed : mustVoucher;
+    const cashRefund = owed.minus(voucherRefund);
     const refund = cashRefund.greaterThan(0) ? await this.refundAccount(tx, input.refundMethodId, shift.cashAccountId) : null;
+    let voucherCode: string | null = null;
+    if (voucherRefund.greaterThan(0)) {
+      const today = cairoDate().toISOString().slice(0, 10);
+      const keep = invoice.voucher?.expiresAt.toISOString().slice(0, 10);
+      const expiresAt = input.refundVoucher?.expiresAt ?? (keep && keep >= today ? keep : today);
+      const customer = input.refundVoucher?.customer ?? {
+        name: invoice.customerName ?? invoice.voucher?.customerName ?? 'عميل',
+        phone: invoice.customerPhone ?? invoice.voucher?.customerPhone ?? null,
+      };
+      const v = await this.vouchers.issueInTx(tx, { ...ctx, deviceId: device.id }, {
+        source: 'RETURN',
+        amount: voucherRefund,
+        customer,
+        expiresAt,
+        returnId,
+        branchId: invoice.branchId,
+        userId: user.id,
+        notes: `مرتجع ${number} على الفاتورة ${invoice.number}`,
+      });
+      voucherCode = v.code;
+    }
 
     const lines = [
       { account: ACCOUNTS.SALES_RETURNS, debit: refundTotal },
       ...(refund ? [{ account: await ledgerCodeOf(tx, refund.accountId), credit: cashRefund }] : []),
+      ...(voucherRefund.greaterThan(0) ? [{ account: ACCOUNTS.PURCHASE_VOUCHERS, credit: voucherRefund }] : []),
       ...(credit.isZero() ? [] : [{ account: ACCOUNTS.EXCHANGE_CLEARING, credit }]),
       { account: ACCOUNTS.INVENTORY, debit: costBack },
       { account: ACCOUNTS.INVENTORY_LOSSES, debit: costLost },
@@ -219,6 +269,7 @@ export class ReturnsService {
         refundAccountId: refund?.accountId ?? null,
         cashRefund: cashRefund.greaterThan(0) ? cashRefund : D(0),
         exchangeCredit: credit,
+        voucherRefund,
         reason: input.reason,
         createdById: user.id,
         approvedById: verifyOverride(input.approvalToken, 'sales.return.create'),
@@ -234,10 +285,19 @@ export class ReturnsService {
       action: input.exchange ? 'sale.exchange' : 'sale.return',
       entityType: 'Return',
       entityId: returnId,
-      after: { number, invoice: invoice.number, refund: refundTotal.toFixed(2), cashRefund: cashRefund.toFixed(2), credit: credit.toFixed(2), lines: input.lines },
+      after: { number, invoice: invoice.number, refund: refundTotal.toFixed(2), cashRefund: cashRefund.toFixed(2), credit: credit.toFixed(2), ...(voucherCode ? { voucher: voucherCode, voucherRefund: voucherRefund.toFixed(2) } : {}), lines: input.lines },
       reason: input.reason,
     });
-    return { id: returnId, number, refundTotal: refundTotal.toFixed(2), cashRefund: (cashRefund.greaterThan(0) ? cashRefund : D(0)).toFixed(2), exchangeInvoiceId, customerPays: cashRefund.isNegative() ? cashRefund.abs().toFixed(2) : '0.00' };
+    return {
+      id: returnId,
+      number,
+      refundTotal: refundTotal.toFixed(2),
+      cashRefund: (cashRefund.greaterThan(0) ? cashRefund : D(0)).toFixed(2),
+      voucherRefund: voucherRefund.toFixed(2),
+      voucherCode,
+      exchangeInvoiceId,
+      customerPays: cashRefund.isNegative() ? cashRefund.abs().toFixed(2) : '0.00',
+    };
   }
 
   async create(user: AuthUser, ctx: AuditContext, deviceId: string | undefined, idempotencyKey: string, input: z.infer<typeof returnSchema>) {
@@ -277,7 +337,7 @@ export class ReturnsService {
             ctx,
             deviceId,
             crypto.randomUUID(),
-            { invoiceId, lines: remaining.map((i) => ({ salesItemId: i.id, quantity: i.quantity - i.returnedQty, condition: 'SELLABLE' as const })), reason: `إلغاء: ${input.reason}`, refundMethodId: input.refundMethodId ?? null },
+            { invoiceId, lines: remaining.map((i) => ({ salesItemId: i.id, quantity: i.quantity - i.returnedQty, condition: 'SELLABLE' as const })), reason: `إلغاء: ${input.reason}`, refundMethodId: input.refundMethodId ?? null, refundVoucher: input.refundVoucher ?? null },
             'FULL',
           );
         }
@@ -294,5 +354,75 @@ export class ReturnsService {
     if (!r) throw notFound('المرتجع');
     assertBranchAccess(user, r.invoice.branchId);
     return r;
+  }
+
+  /**
+   * Every return, newest first. A cancelled invoice shows as kind CANCEL (its return is the full reversal made by the
+   * cancellation), so the screen can tell "the customer brought it back" from "the invoice was voided".
+   */
+  async list(user: AuthUser, f: z.infer<typeof listReturnsSchema>) {
+    const q = f.q;
+    const phone = q ? normalizeEgyptPhone(q) : null;
+    const invoice: Prisma.SalesInvoiceWhereInput = {
+      ...(user.isSuperAdmin ? {} : { branchId: { in: user.branches.map((b) => b.id) } }),
+      ...(f.kind === 'CANCEL' ? { status: 'CANCELLED' } : f.kind === 'FULL' ? { status: { not: 'CANCELLED' } } : {}),
+    };
+    const where: Prisma.ReturnWhereInput = {
+      status: 'POSTED',
+      invoice,
+      ...(f.kind === 'CANCEL' ? { kind: 'FULL' } : f.kind ? { kind: f.kind } : {}),
+      ...(q
+        ? {
+            OR: [
+              { number: { contains: q, mode: 'insensitive' } },
+              { invoice: { number: { contains: q, mode: 'insensitive' } } },
+              { invoice: { customerName: { contains: q, mode: 'insensitive' } } },
+              ...(phone ? [{ invoice: { customerPhone: phone } }] : []),
+            ],
+          }
+        : {}),
+      ...(f.from || f.to ? { createdAt: { ...(f.from ? { gte: f.from } : {}), ...(f.to ? { lt: new Date(f.to.getTime() + 86_400_000) } : {}) } } : {}),
+    };
+    const [total, rows, sums] = await Promise.all([
+      this.prisma.return.count({ where }),
+      this.prisma.return.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip: (f.page - 1) * f.pageSize,
+        take: f.pageSize,
+        include: {
+          invoice: { select: { id: true, number: true, status: true, customerName: true, customerPhone: true } },
+          items: { select: { quantity: true, salesItem: { select: { nameSnapshot: true } } } },
+        },
+      }),
+      this.prisma.return.aggregate({ where, _sum: { refundTotal: true, cashRefund: true } }),
+    ]);
+    const [users, methods] = await Promise.all([
+      this.prisma.user.findMany({ where: { id: { in: [...new Set(rows.map((r) => r.createdById))] } }, select: { id: true, displayName: true } }),
+      this.prisma.paymentMethod.findMany({ where: { id: { in: [...new Set(rows.map((r) => r.refundMethodId).filter((x): x is string => !!x))] } }, select: { id: true, nameAr: true, nameEn: true } }),
+    ]);
+    const userName = new Map(users.map((u) => [u.id, u.displayName]));
+    const method = new Map(methods.map((m) => [m.id, m]));
+    return {
+      total,
+      page: f.page,
+      pageSize: f.pageSize,
+      totals: { refund: (sums._sum.refundTotal ?? D(0)).toFixed(2), cash: (sums._sum.cashRefund ?? D(0)).toFixed(2) },
+      items: rows.map((r) => ({
+        id: r.id,
+        number: r.number,
+        createdAt: r.createdAt,
+        kind: r.kind === 'FULL' && r.invoice.status === 'CANCELLED' ? 'CANCEL' : r.kind,
+        reason: r.reason,
+        refundTotal: r.refundTotal.toFixed(2),
+        cashRefund: r.cashRefund.toFixed(2),
+        exchangeCredit: r.exchangeCredit.toFixed(2),
+        refundMethod: r.refundMethodId ? (method.get(r.refundMethodId) ?? null) : null,
+        invoice: { id: r.invoice.id, number: r.invoice.number, customerName: r.invoice.customerName, customerPhone: r.invoice.customerPhone },
+        pieces: r.items.reduce((a, i) => a + i.quantity, 0),
+        itemNames: r.items.map((i) => i.salesItem.nameSnapshot),
+        createdByName: userName.get(r.createdById) ?? null,
+      })),
+    };
   }
 }

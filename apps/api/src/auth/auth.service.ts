@@ -5,7 +5,7 @@ import { env } from '../config/env';
 import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { SettingsService } from '../settings/settings.service';
-import { burnPasswordCheck, hashPassword, passwordProblems, verifyPassword } from './password';
+import { NO_PASSWORD, burnPasswordCheck, hashPassword, passwordProblems, verifyPassword } from './password';
 import { SessionService } from './session.service';
 
 const invalidCredentials = () =>
@@ -109,6 +109,16 @@ export class AuthService {
     });
     await this.recordAttempt(username, user.id, ip, true);
     return token;
+  }
+
+  /** See AUTO_LOGIN_USER: null when it does not apply, so the sign-in page shows as usual. */
+  async autoLogin(host: string | undefined, ip: string | undefined, userAgent: string | undefined): Promise<string | null> {
+    const username = env().AUTO_LOGIN_USER;
+    const local = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(host ?? '');
+    if (!username || !local) return null;
+    const user = await this.prisma.user.findUnique({ where: { username }, select: { passwordHash: true, status: true } });
+    if (!user || user.passwordHash !== NO_PASSWORD || user.status !== 'ACTIVE') return null;
+    return this.login(username, '', ip, userAgent);
   }
 
   async changePassword(userId: string, sessionId: string, currentPassword: string, newPassword: string, ip?: string) {

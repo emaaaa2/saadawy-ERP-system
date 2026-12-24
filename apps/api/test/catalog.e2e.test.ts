@@ -432,7 +432,7 @@ describe('catalog & inventory', () => {
   describe('settings & audit', () => {
     it('serves label settings with defaults and restricts changes', async () => {
       const s = await owner.get('/settings/printing.barcodeLabel');
-      expect(s.body.value).toMatchObject({ widthMm: 38, heightMm: 25 });
+      expect(s.body.value).toMatchObject({ widthMm: 28, heightMm: 38, orientation: 'landscape' });
       const viewer = new Client(app);
       await viewer.login('viewer', 'Final5678pass');
       expect((await viewer.get('/settings/printing.barcodeLabel')).status).toBe(200);

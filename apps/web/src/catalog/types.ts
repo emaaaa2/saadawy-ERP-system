@@ -95,6 +95,7 @@ export interface LabelSettings {
   showProductName: boolean;
   showCode: boolean;
   showPrice: boolean;
+  showBorder: boolean;
   showVariant: boolean;
   brandText: string;
 }

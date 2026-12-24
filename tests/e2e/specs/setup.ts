@@ -13,7 +13,7 @@ test('first-time setup wizard creates the company, branch and admin, then signs 
   await page.getByLabel('كلمة المرور', { exact: true }).fill(OWNER.password);
   await page.getByLabel('تأكيد كلمة المرور').fill(OWNER.password);
   await page.getByRole('button', { name: 'إنهاء الإعداد' }).click();
-  await expect(page.getByRole('link', { name: 'نقطة البيع' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'إضافة فاتورة POS' })).toBeVisible();
   await expect(page.getByText('إعداد النظام لأول مرة')).toHaveCount(0);
   await expect(page.locator('html')).toHaveAttribute('dir', 'rtl');
   await expect(page.locator('html')).toHaveAttribute('lang', 'ar');
@@ -32,6 +32,6 @@ test('first-time setup wizard creates the company, branch and admin, then signs 
   await expect(page.getByRole('alert')).toBeVisible();
   await page.getByLabel('كلمة المرور').fill(OWNER.password);
   await page.getByRole('button', { name: 'دخول' }).click();
-  await expect(page.getByRole('link', { name: 'نقطة البيع' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'إضافة فاتورة POS' })).toBeVisible();
   await page.context().storageState({ path: OWNER_STATE });
 });

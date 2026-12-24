@@ -1,9 +1,9 @@
 import { printWhenReady } from '@/components/PrintArea';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Ban, Printer, Undo2, X } from 'lucide-react';
+import { Ban, Pencil, Printer, Undo2, X } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useNavigate, useParams, useSearchParams } from 'react-router';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { toast } from 'sonner';
 import { api, ApiError, boundDevice } from '@/api';
 import { errorToast, useAuth } from '@/auth/auth';
@@ -18,7 +18,7 @@ import { formatMoney } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { ApprovalDialog, type OverridePermission } from './ApprovalDialog';
 import { ReceiptPrintArea, ReceiptView } from './Receipt';
-import { newKey, usePaymentMethods, useReceiptSettings, type Invoice } from './types';
+import { defaultVoucherExpiry, newKey, usePaymentMethods, useReceiptSettings, type Invoice } from './types';
 
 interface InvoiceRow {
   id: string;
@@ -142,6 +142,7 @@ export function InvoiceDetailPage() {
   const locale = i18n.language as Locale;
   const qc = useQueryClient();
   const settings = useReceiptSettings();
+  const { can } = useAuth();
   const [search] = useSearchParams();
   // Coming from a delivered shipping order ("return after delivery"): open the return form at once when possible.
   const [dialog, setDialog] = useState<'return' | 'cancel' | null>(search.get('return') === '1' && boundDevice() ? 'return' : null);
@@ -171,6 +172,14 @@ export function InvoiceDetailPage() {
               <Printer />
               {t('invoices.reprint')}
             </Button>
+            {inv.status === 'POSTED' && inv.channel === 'POS' && can('sales.invoice.edit') && (
+              <Button variant="outline" asChild>
+                <Link to={`/pos?edit=${encodeURIComponent(inv.number)}`}>
+                  <Pencil />
+                  {t('invoices.edit')}
+                </Link>
+              </Button>
+            )}
             {canReturn && (
               <Button onClick={() => setDialog('return')} disabled={!boundDevice()}>
                 <Undo2 />
@@ -245,6 +254,14 @@ export function InvoiceDetailPage() {
                   <span className="tabular">{formatMoney(p.amount, locale)}</span>
                 </div>
               ))}
+              {Number(inv.voucherApplied) > 0 && (
+                <div className="flex justify-between">
+                  <span>
+                    {t('vouchers.paidByVoucher')} <span dir="ltr" className="font-mono text-xs">{inv.voucher?.code}</span>
+                  </span>
+                  <span className="tabular">{formatMoney(inv.voucherApplied, locale)}</span>
+                </div>
+              )}
               {Number(inv.creditTotal) > 0 && (
                 <div className="flex justify-between">
                   <span>{t('invoices.credit')}</span>
@@ -258,6 +275,7 @@ export function InvoiceDetailPage() {
               </p>
             </CardContent>
           </Card>
+          {inv.edits.length > 0 && <EditHistory edits={inv.edits} />}
           {inv.returns.length > 0 && (
             <Card>
               <Table>
@@ -300,11 +318,80 @@ export function InvoiceDetailPage() {
   );
 }
 
+/** Every edit of the invoice, newest first: who, when, why, and the invoice before and after. */
+function EditHistory({ edits }: { edits: Invoice['edits'] }) {
+  const { t, i18n } = useTranslation();
+  const locale = i18n.language as Locale;
+  return (
+    <Card>
+      <CardContent className="grid gap-3 pt-4 text-sm">
+        <div>
+          <p className="font-semibold">{t('invoices.editsTitle')}</p>
+          <p className="text-xs text-stone-500">{t('invoices.originalKept')}</p>
+        </div>
+        {[...edits].reverse().map((e) => (
+          <details key={e.id} className="rounded-lg border border-stone-200 p-3">
+            <summary className="cursor-pointer">
+              <span className="font-medium">{t('invoices.editBy', { n: e.editNo, name: e.createdByName ?? '—' })}</span>
+              <span className="text-stone-500">
+                {' '}· {formatDateTime(e.createdAt, locale)}
+                {e.reason && ` · ${e.reason}`}
+              </span>
+            </summary>
+            <div className="mt-3 grid gap-3 md:grid-cols-2">
+              {([['before', e.before], ['after', e.after]] as const).map(([k, s]) => (
+                <div key={k} className="grid content-start gap-1 rounded-md bg-tint/30 p-3">
+                  <p className="font-semibold">{t(`invoices.${k}`)}</p>
+                  {s.lines.map((l, n) => (
+                    <div key={n} className="flex justify-between gap-2">
+                      <span>
+                        {l.name} × {l.quantity}
+                        <span className="text-stone-500">
+                          {' '}({formatMoney(l.unitPrice, locale)}
+                          {Number(l.discount) > 0 && ` − ${t('invoices.lineDiscount')} ${formatMoney(l.discount, locale)}`})
+                        </span>
+                      </span>
+                      <span className="tabular">{formatMoney(l.net, locale)}</span>
+                    </div>
+                  ))}
+                  <div className="flex justify-between border-t border-stone-200 pt-1 font-semibold">
+                    <span>{t('invoices.total')}</span>
+                    <span className="tabular">{formatMoney(s.total, locale)}</span>
+                  </div>
+                  {s.payments.map((p, n) => (
+                    <div key={n} className="flex justify-between gap-2 text-stone-600">
+                      <span>
+                        {p.method} · {p.account}
+                        {p.reference && ` · ${p.reference}`}
+                      </span>
+                      <span className="tabular">{formatMoney(p.amount, locale)}</span>
+                    </div>
+                  ))}
+                  <p className="text-stone-600">
+                    {t('invoices.customer')}: {s.customerName ?? t('pos.walkIn')}
+                    {s.customerPhone && <span dir="ltr"> 0{s.customerPhone.slice(2)}</span>}
+                  </p>
+                  <p className="text-stone-600">
+                    {t('pos.salesperson')}: {s.salesperson ?? '—'}
+                  </p>
+                </div>
+              ))}
+            </div>
+          </details>
+        ))}
+      </CardContent>
+    </Card>
+  );
+}
+
 function useApproval() {
   const [state, setState] = useState<{ permission: OverridePermission; reason: string; retry: (token: string) => void } | null>(null);
   const dialog = state && <ApprovalDialog permission={state.permission} reason={state.reason} onClose={() => setState(null)} onApproved={(tok) => state.retry(tok)} />;
   return { ask: setState, dialog };
 }
+
+/** Refund-method choice meaning "give a purchase voucher instead of money". */
+const VOUCHER = '__voucher__';
 
 function ReturnDialog({ invoice, onClose, onDone }: { invoice: Invoice; onClose: () => void; onDone: () => void }) {
   const { t, i18n } = useTranslation();
@@ -314,7 +401,11 @@ function ReturnDialog({ invoice, onClose, onDone }: { invoice: Invoice; onClose:
   const key = useMemo(() => newKey(), []);
   const [rows, setRows] = useState(invoice.items.filter((i) => i.returnedQty < i.quantity).map((i) => ({ item: i, qty: '', condition: 'SELLABLE' as 'SELLABLE' | 'DAMAGED' | 'EXPIRED' })));
   const [reason, setReason] = useState('');
-  const [refundMethodId, setRefundMethodId] = useState('');
+  // Default refund method = how the invoice was paid (its largest payment); the cashier can change it.
+  const original = [...invoice.payments].sort((a, b) => Number(b.amount) - Number(a.amount))[0]?.method;
+  const [refundMethodId, setRefundMethodId] = useState(original && original.kind !== 'CASH' ? original.id : Number(invoice.voucherApplied) > 0 && !invoice.payments.length ? VOUCHER : '');
+  const [voucherExpiry, setVoucherExpiry] = useState(defaultVoucherExpiry);
+  const asVoucher = refundMethodId === VOUCHER;
   const [exchange, setExchange] = useState(false);
   const [newLines, setNewLines] = useState<{ variantId: string; name: string; price: string; quantity: number }[]>([]);
   const [cashPaid, setCashPaid] = useState('');
@@ -326,13 +417,14 @@ function ReturnDialog({ invoice, onClose, onDone }: { invoice: Invoice; onClose:
 
   const save = useMutation({
     mutationFn: (approvalToken: string | null) =>
-      api.post<{ number: string }>(
+      api.post<{ number: string; voucherCode: string | null; voucherRefund: string }>(
         '/returns',
         {
           invoiceId: invoice.id,
           lines: rows.filter((r) => Number(r.qty) > 0).map((r) => ({ salesItemId: r.item.id, quantity: Number(r.qty), condition: r.condition })),
           reason,
-          refundMethodId: refundMethodId || null,
+          refundMethodId: asVoucher ? null : refundMethodId || null,
+          refundVoucher: asVoucher && !exchange ? { expiresAt: voucherExpiry } : null,
           exchange: exchange && newLines.length ? { lines: newLines.map((l) => ({ variantId: l.variantId, quantity: l.quantity })), payments: diff > 0 && cashId ? [{ methodId: cashId, amount: cashPaid || diff.toFixed(2) }] : [] } : null,
           approvalToken,
         },
@@ -340,6 +432,7 @@ function ReturnDialog({ invoice, onClose, onDone }: { invoice: Invoice; onClose:
       ),
     onSuccess: (r) => {
       toast.success(t('returns.done', { number: r.number }));
+      if (r.voucherCode) toast.success(t('vouchers.issuedOnReturn', { code: r.voucherCode, amount: formatMoney(r.voucherRefund, locale) }), { duration: 15_000 });
       onDone();
       onClose();
     },
@@ -393,7 +486,7 @@ function ReturnDialog({ invoice, onClose, onDone }: { invoice: Invoice; onClose:
             ))}
           </tbody>
         </Table>
-        <div className="grid gap-3 sm:grid-cols-2">
+        <div className={cn('grid gap-3', !exchange && asVoucher ? 'sm:grid-cols-3' : 'sm:grid-cols-2')}>
           <Field label={t('returns.reason')}>
             <Input value={reason} onChange={(e) => setReason(e.target.value)} required />
           </Field>
@@ -405,10 +498,17 @@ function ReturnDialog({ invoice, onClose, onDone }: { invoice: Invoice; onClose:
                     {locale === 'en' ? m.nameEn : m.nameAr}
                   </option>
                 ))}
+                <option value={VOUCHER}>{t('vouchers.refundAsVoucher')}</option>
               </Select>
             </Field>
           )}
+          {!exchange && asVoucher && (
+            <Field label={t('vouchers.expiresAt')}>
+              <Input type="date" dir="ltr" value={voucherExpiry} min={new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Cairo' })} onChange={(e) => setVoucherExpiry(e.target.value)} />
+            </Field>
+          )}
         </div>
+        {Number(invoice.voucherApplied) > 0 && <p className="rounded-lg bg-gold/10 p-2 text-xs text-stone-700">{t('vouchers.paidByVoucherReturnNote', { amount: formatMoney(invoice.voucherApplied, locale) })}</p>}
         <label className="flex items-center gap-2 text-sm font-medium">
           <Checkbox checked={exchange} onChange={(e) => setExchange(e.target.checked)} />
           {t('returns.exchange')} <span className="text-xs font-normal text-stone-500">— {t('returns.exchangeHint')}</span>
@@ -441,7 +541,7 @@ function ReturnDialog({ invoice, onClose, onDone }: { invoice: Invoice; onClose:
             </span>
           ) : (
             <span>
-              {t('returns.customerGets')}: <b className="tabular text-sage">{formatMoney(-diff, locale)}</b>
+              {asVoucher && !exchange ? t('vouchers.customerGetsVoucher') : t('returns.customerGets')}: <b className="tabular text-sage">{formatMoney(-diff, locale)}</b>
             </span>
           )}
         </div>

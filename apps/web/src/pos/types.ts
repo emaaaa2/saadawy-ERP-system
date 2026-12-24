@@ -28,6 +28,8 @@ export interface ShiftSummary {
   sales: { invoices: number; total: string; discounts: string };
   refunds: { count: number; total: string; cash: string };
   byMethod: { methodId: string; nameAr: string; nameEn: string; kind: string; total: string; count: number }[];
+  /** Wallet / InstaPay / card machines: expected for the shift, and what was counted at closing. */
+  methods: { methodId: string; nameAr: string; nameEn: string; kind: string; expected: string; counted: string | null; difference: string | null }[];
 }
 
 export interface Device {
@@ -56,6 +58,25 @@ export interface InvoiceItem {
   variant: { id: string; barcodes: { value: string }[]; product: { id: string; code: number } };
 }
 
+/** An invoice as kept in its edit history. */
+export interface InvoiceSnapshot {
+  lines: { code: number; name: string; quantity: number; unitPrice: string; discount: string; net: string }[];
+  discount: string;
+  total: string;
+  payments: { method: string; account: string; amount: string; reference: string | null }[];
+  customerName: string | null;
+  customerPhone: string | null;
+  salesperson: string | null;
+}
+
+/** What the till gets when an admin opens an issued invoice from the invoice-number box. */
+export interface InvoiceForEdit {
+  invoice: Invoice;
+  stock: Record<string, number>;
+  cashAccountId: string | null;
+  cashBoxes: { id: string; name: string }[];
+}
+
 export interface Invoice {
   id: string;
   number: string;
@@ -71,6 +92,8 @@ export interface Invoice {
   paidTotal: string;
   changeDue: string;
   creditTotal: string;
+  voucherApplied: string;
+  voucher: { code: string; amount: string } | null;
   returnedTotal: string;
   costTotal?: string;
   profit?: string;
@@ -84,8 +107,14 @@ export interface Invoice {
   shift: { number: string } | null;
   branch: { code: string; nameAr: string; nameEn: string | null; address: string | null; phone: string | null };
   items: InvoiceItem[];
+  channel: 'POS' | 'SHIPPING' | 'WEBSITE';
+  editCount: number;
+  edits: { id: string; editNo: number; createdAt: string; createdByName: string | null; reason: string | null; before: InvoiceSnapshot; after: InvoiceSnapshot }[];
+  salespersonId: string | null;
+  invoiceDiscountType: 'PERCENT' | 'AMOUNT' | null;
+  invoiceDiscountValue: string | null;
   payments: { id: string; amount: string; reference: string | null; method: { id: string; kind: string; nameAr: string; nameEn: string } }[];
-  returns: { id: string; number: string; createdAt: string; kind: string; refundTotal: string; cashRefund: string; exchangeCredit: string; reason: string; createdByName: string | null }[];
+  returns: { id: string; number: string; createdAt: string; kind: string; refundTotal: string; cashRefund: string; exchangeCredit: string; voucherRefund: string; reason: string; createdByName: string | null }[];
 }
 
 export const usePaymentMethods = () =>
@@ -98,10 +127,21 @@ export interface ReceiptSettings {
   footer: string;
   showCashier: boolean;
   returnPolicy: string;
+  qrLinkId: string | null;
+  qrCaption: string;
 }
 
+/** Receipt settings with the address its QR code carries, loaded together so a receipt never prints before its code is ready. */
 export const useReceiptSettings = () =>
-  useQuery({ queryKey: ['settings', 'printing.receipt'], queryFn: ({ signal }) => api.get<{ value: ReceiptSettings }>('/settings/printing.receipt', signal).then((r) => r.value) });
+  useQuery({
+    queryKey: ['settings', 'printing.receipt'],
+    queryFn: async ({ signal }) => {
+      const { value } = await api.get<{ value: ReceiptSettings }>('/settings/printing.receipt', signal);
+      // A receipt without its code is better than no receipt.
+      const qrUrl = value.qrLinkId ? await api.get<{ url: string | null }>('/qr-links/receipt', signal).then((r) => r.url, () => null) : null;
+      return { ...value, qrUrl };
+    },
+  });
 
 export interface PosRules {
   autoPrintReceipt: boolean;
@@ -123,3 +163,34 @@ export const useCompany = () =>
   useQuery({ queryKey: ['settings', 'general.company'], queryFn: ({ signal }) => api.get<{ value: CompanyInfo }>('/settings/general.company', signal).then((r) => r.value), staleTime: 300_000 });
 
 export const newKey = () => crypto.randomUUID();
+
+/** Purchase voucher as the server presents it. */
+export interface PurchaseVoucher {
+  id: string;
+  code: string;
+  status: 'ACTIVE' | 'USED' | 'EXPIRED' | 'CANCELLED';
+  source: 'RETURN' | 'MANUAL';
+  amount: string;
+  customerId: string | null;
+  customerName: string;
+  customerPhone: string | null;
+  issuedAt: string;
+  expiresAt: string;
+  returnId: string | null;
+  notes: string | null;
+  usedAt: string | null;
+  usedAmount: string | null;
+  forfeitedAmount: string | null;
+  usedOn: { id: string; number: string | null } | null;
+  /** The website order that used it (before delivery there is no invoice yet). */
+  usedOnOrder: { id: string; number: string } | null;
+  closedAt: string | null;
+  closeReason: string | null;
+}
+
+/** Default last day of a new voucher: three months from today (the cashier can change it). */
+export const defaultVoucherExpiry = () => {
+  const d = new Date(Date.parse(`${new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Cairo' })}T00:00:00Z`));
+  d.setUTCMonth(d.getUTCMonth() + 3);
+  return d.toISOString().slice(0, 10);
+};

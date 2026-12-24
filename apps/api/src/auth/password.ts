@@ -9,7 +9,11 @@ export function hashPassword(password: string): Promise<string> {
   return hash(password, OPTIONS);
 }
 
+/** Stored instead of a hash when the owner removed this account's password (`npm run remove-password`). */
+export const NO_PASSWORD = 'NO_PASSWORD';
+
 export async function verifyPassword(passwordHash: string, password: string): Promise<boolean> {
+  if (passwordHash === NO_PASSWORD) return true;
   try {
     return await verify(passwordHash, password);
   } catch {

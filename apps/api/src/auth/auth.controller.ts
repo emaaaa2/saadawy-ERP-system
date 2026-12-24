@@ -11,11 +11,11 @@ import { SessionService, toMe } from './session.service';
 
 const loginSchema = z.object({
   username: z.string().trim().min(1, 'أدخل اسم المستخدم').max(50),
-  password: z.string().min(1, 'أدخل كلمة المرور').max(128),
+  password: z.string().max(128).default(''), // empty works only for an account with no password
 });
 
 const changePasswordSchema = z.object({
-  currentPassword: z.string().min(1, 'أدخل كلمة المرور الحالية'),
+  currentPassword: z.string().max(128).default(''),
   newPassword: passwordSchema,
 });
 
@@ -33,6 +33,20 @@ export class AuthController {
   async login(@Body() body: unknown, @Req() req: AppRequest, @Res({ passthrough: true }) res: Response) {
     const { username, password } = parse(loginSchema, body);
     const token = await this.auth.login(username, password, req.ip, req.header('user-agent'));
+    this.sessions.setCookies(res, token);
+    const user = (await this.sessions.resolve(token))!;
+    return toMe(user, this.sessions.csrfFor(token));
+  }
+
+  /** Sign-in without the page on the owner's own computer (AUTO_LOGIN_USER); 204 = show the sign-in page. */
+  @Public()
+  @Post('auto')
+  async auto(@Req() req: AppRequest, @Res({ passthrough: true }) res: Response) {
+    const token = await this.auth.autoLogin(req.header('host'), req.ip, req.header('user-agent'));
+    if (!token) {
+      res.status(204);
+      return;
+    }
     this.sessions.setCookies(res, token);
     const user = (await this.sessions.resolve(token))!;
     return toMe(user, this.sessions.csrfFor(token));

@@ -44,7 +44,10 @@ import { SuppliersService } from './purchasing/suppliers.service';
 import { OverrideController } from './pos/override';
 import { PosController } from './pos/pos.controller';
 import { ReturnsService } from './pos/returns.service';
+import { VouchersController, VouchersService } from './pos/vouchers.service';
 import { SalesService } from './pos/sales.service';
+import { InvoiceEditService } from './pos/invoice-edit.service';
+import { QrLinksController, QrRedirectController, QrService } from './qr/qr.service';
 import { ShiftsController, ShiftsService } from './pos/shifts.service';
 import { CustomersController, CustomersService } from './customers/customers.service';
 import { CarriersService } from './shipping/carriers.service';
@@ -55,6 +58,7 @@ import { PayrollController, PayrollService } from './hr/payroll.service';
 import { ReportsController, ReportsService } from './reports/reports.service';
 import { NotificationScheduler, NotificationsController, NotificationsService } from './notifications/notifications.service';
 import { SyncController, SyncScheduler, SyncService } from './sync/sync.service';
+import { WebsiteLink } from './sync/website.link';
 import { BackupController, BackupScheduler, BackupService } from './backup/backup.service';
 
 // Health stays reachable without a session (status bar, service watchdog).
@@ -98,6 +102,7 @@ class SystemSeeder implements OnApplicationBootstrap {
     OverrideController,
     ShiftsController,
     PosController,
+    VouchersController,
     TreasuryController,
     ExpensesController,
     LedgerController,
@@ -110,6 +115,8 @@ class SystemSeeder implements OnApplicationBootstrap {
     NotificationsController,
     SyncController,
     BackupController,
+    QrLinksController,
+    QrRedirectController,
   ],
   providers: [
     SystemSeeder,
@@ -126,7 +133,10 @@ class SystemSeeder implements OnApplicationBootstrap {
     PurchasesService,
     ShiftsService,
     SalesService,
+    InvoiceEditService,
     ReturnsService,
+    VouchersService,
+    WebsiteLink,
     TreasuryService,
     ExpensesService,
     LedgerService,
@@ -141,6 +151,7 @@ class SystemSeeder implements OnApplicationBootstrap {
     SyncService,
     SyncScheduler,
     BackupService,
+    QrService,
     BackupScheduler,
     { provide: APP_GUARD, useClass: AuthGuard },
   ],

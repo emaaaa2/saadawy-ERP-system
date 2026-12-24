@@ -25,6 +25,9 @@ const schema = z.object({
   SESSION_SECRET: z.string().min(32, 'SESSION_SECRET must be at least 32 characters'),
   SESSION_TTL_HOURS: z.coerce.number().positive().default(12),
   LOGIN_MAX_ATTEMPTS: z.coerce.number().int().positive().default(5),
+  /** Signs this user in without the sign-in page, only in a browser on this same computer (localhost), and only
+   *  while the account has no password (`npm run remove-password`). Unset = always show the sign-in page. */
+  AUTO_LOGIN_USER: z.string().trim().toLowerCase().optional(),
   LOGIN_LOCK_MINUTES: z.coerce.number().int().positive().default(15),
   /** Max failed logins per IP within the lock window before the IP is throttled. */
   LOGIN_MAX_ATTEMPTS_PER_IP: z.coerce.number().int().positive().default(20),

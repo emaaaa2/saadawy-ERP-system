@@ -62,8 +62,10 @@ export const SETTINGS = {
       pushPrices: z.boolean(),
       pullOrders: z.boolean(),
       pushOrderStatus: z.boolean(),
-    }),
-    default: { enabled: false, pushStock: true, pushPrices: true, pullOrders: true, pushOrderStatus: true },
+      /** Purchase vouchers usable on the website too. Needs the website's orders: that is how the shop learns one was used. */
+      vouchers: z.boolean().default(false),
+    }).refine((v) => !v.vouchers || v.pullOrders, 'قسائم الموقع محتاجة "استقبال أوردرات الموقع" يكون شغال'),
+    default: { enabled: false, pushStock: true, pushPrices: true, pullOrders: true, pushOrderStatus: true, vouchers: false },
   },
   /**
    * Backup policy (phase 17, R28). Automatic backups are on by default; they start once BACKUP_ENCRYPTION_KEY is set
@@ -134,8 +136,16 @@ export const SETTINGS = {
       footer: z.string().max(300).default('شكرًا لزيارتكم'),
       showCashier: z.boolean().default(true),
       returnPolicy: z.string().max(300).default(''),
+      /** QR code printed at the foot of the receipt (see qr.service); null = none. */
+      qrLinkId: z.string().uuid().nullable().default(null),
+      qrCaption: z.string().max(100).default(''),
     }),
-    default: { paper: '80' as const, showLogo: true, header: '', footer: 'شكرًا لزيارتكم', showCashier: true, returnPolicy: '' },
+    default: { paper: '80' as const, showLogo: true, header: '', footer: 'شكرًا لزيارتكم', showCashier: true, returnPolicy: '', qrLinkId: null as string | null, qrCaption: '' },
+  },
+  /** Public address that forwards printed QR codes (<base>/<slug>). Empty = codes carry the final address. Saved through PUT /qr-links/base, which tests it. */
+  'qr.redirectBase': {
+    schema: z.string().max(200),
+    default: '',
   },
   'printing.barcodeLabel': {
     schema: z.object({
@@ -154,24 +164,26 @@ export const SETTINGS = {
       showCode: z.boolean(),
       showPrice: z.boolean(),
       showVariant: z.boolean(),
+      showBorder: z.boolean().default(true),
       brandText: z.string().max(30),
     }),
-    // Initial 25 × 38 mm sticker (R09); adjustable once the real label stock is confirmed.
+    // 3.8 × 2.8 cm sticker printed sideways, like the shop's old one (owner, 2026-12-24). Adjustable in Settings → printing.
     default: {
-      widthMm: 38,
-      heightMm: 25,
+      widthMm: 28,
+      heightMm: 38,
       orientation: 'landscape' as const,
       marginMm: 1,
       gapMm: 2,
       columns: 1,
       barcodeHeightMm: 9,
-      fontSizePt: 7,
-      showBrandName: true,
+      fontSizePt: 9,
+      showBrandName: false,
       showLogo: false,
       showProductName: true,
       showCode: true,
       showPrice: true,
       showVariant: true,
+      showBorder: true,
       brandText: 'Saadawy Store',
     },
   },
@@ -286,6 +298,7 @@ export class SettingsController {
   @Put(':key')
   @RequirePermission('settings.manage')
   async set(@Param('key') key: string, @Body() body: { value?: unknown }, @Req() req: AppRequest) {
+    if (key === 'qr.redirectBase') throw new AppError('VALIDATION_FAILED', 'الرابط الوسيط بيتحفظ من صفحة QR بعد تجربته', HttpStatus.UNPROCESSABLE_ENTITY);
     if (key.startsWith('backup.') && !req.user?.permissions.has('backup.manage')) {
       throw new AppError('FORBIDDEN', 'ليس لديك صلاحية لتنفيذ هذه العملية', HttpStatus.FORBIDDEN, { missing: ['backup.manage'] });
     }

@@ -20,8 +20,8 @@ test('cashier flow: register the till, open a shift, scan, pay cash with change,
   await expect(page.getByText('كريم تجربة الكاشير').first()).toBeVisible();
   // The coming invoice number is on screen while selling (read-only), and the sale gets exactly that number.
   const shown = page.getByTestId('pos-next-number');
-  await expect(shown).toHaveText(/INV-\d{2}-\d{6}/);
-  const expected = (await shown.textContent())!.trim();
+  await expect(shown).toHaveAttribute('placeholder', /^1\d{3,}$/); // an admin's box is a search field showing the next number
+  const expected = (await shown.getAttribute('placeholder'))!.trim();
   // Pay: F4, cash, 500 for a 500 bill → then 1000 for change.
   await page.keyboard.press('F4');
   const dialog = page.getByRole('dialog');
@@ -31,12 +31,14 @@ test('cashier flow: register the till, open a shift, scan, pay cash with change,
   await expect(dialog).toContainText('الباقي');
   await dialog.getByRole('button', { name: 'تأكيد البيع (Enter)' }).click();
   await expect(page.getByText(/تم البيع/).first()).toBeVisible();
-  await expect(page.getByText(/INV-\d{2}-\d{6}/).first()).toBeVisible();
+  await expect(page.getByText(expected).first()).toBeVisible();
   await expect(page.getByRole('dialog')).toContainText(expected);
 
   expect(await stockOf(page, p.id)).toBe(3);
-  const devices = await api<{ code: string; cashAccount: { balance: string } }[]>(page, 'GET', '/devices');
-  expect(Number(devices.find((d) => d.code === 'E1')!.cashAccount.balance)).toBe(500);
+  // The cash went into the cashier's own box (made when they opened the shift), not a box of the device.
+  const accounts = await api<{ name: string; type: string; balance: string }[]>(page, 'GET', '/treasury/accounts');
+  const mine = accounts.filter((x) => x.type === 'CASH_BOX' && x.name.startsWith('خزنة ') && !x.name.includes('الرئيسية'));
+  expect(mine.map((x) => Number(x.balance))).toEqual([500]);
 });
 
 test('the till refuses to sell more than is in stock', async ({ page }) => {
@@ -91,8 +93,10 @@ test('the name box finds an item by name; arrows and Enter add it', async ({ pag
   await page.keyboard.press('F3');
   const byName = page.getByPlaceholder('اسم الصنف (F3)');
   await expect(byName).toBeFocused();
+  // Like the old system's dropdown: the list is there before typing anything.
+  await expect(page.getByRole('listbox').getByRole('option').first()).toBeVisible();
   await byName.pressSequentially('بلسم بحث');
-  await expect(page.getByRole('button', { name: new RegExp(`${p.code}.*بلسم بحث بالاسم`) })).toBeVisible();
+  await expect(page.getByRole('option', { name: new RegExp(`${p.code}.*بلسم بحث بالاسم`) })).toBeVisible();
   await byName.press('Enter');
   await expect(page.locator('table tbody tr')).toHaveCount(1);
   await expect(page.locator('table tbody tr').first()).toContainText('بلسم بحث بالاسم');

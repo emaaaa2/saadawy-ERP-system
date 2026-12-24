@@ -1,3 +1,4 @@
+import type { PrismaClient } from '@prisma/client';
 import 'reflect-metadata';
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
@@ -72,4 +73,13 @@ export class Client {
     if (res.status === 200) this.csrf = res.body.csrfToken;
     return res;
   }
+}
+
+/** Makes an invoice look issued `days` ago. The database refuses this normally, so the guard is lifted for this one change. */
+export async function backdateInvoice(prisma: PrismaClient, id: string, days: number) {
+  await prisma.$transaction([
+    prisma.$executeRawUnsafe('ALTER TABLE sales_invoices DISABLE TRIGGER sales_invoices_identity'),
+    prisma.salesInvoice.update({ where: { id }, data: { postedAt: new Date(Date.now() - days * 86_400_000) } }),
+    prisma.$executeRawUnsafe('ALTER TABLE sales_invoices ENABLE TRIGGER sales_invoices_identity'),
+  ]);
 }

@@ -10,6 +10,7 @@ import { auditCtx, CurrentUser, RequirePermission } from '../auth/decorators';
 import { AppError } from '../common/errors';
 import { branchDocument } from '../common/sequences';
 import { conflict, notFound, parse, uuid } from '../common/validation';
+import { cairoInstant } from '../hr/employees.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { createFinancialAccount, ledgerCodeOf, moveMoney } from './cash';
 import { ACCOUNTS, postJournal } from './ledger';
@@ -28,10 +29,85 @@ export const accountSchema = z.object({
   branchId: z.string().uuid().optional().nullable(),
 });
 
+/** Who took or brought the money (old system's "اسم الساحب/المودع"); optional. */
+const personName = z
+  .string()
+  .trim()
+  .max(80)
+  .optional()
+  .nullable()
+  .transform((v) => v || null);
+
+export const listVouchersSchema = z.object({
+  /** One type, or several separated by commas (the deposits & withdrawals screen asks for "DEPOSIT,WITHDRAWAL"). */
+  type: z
+    .string()
+    .optional()
+    .transform((v) => (v ? v.split(',') : []))
+    .pipe(z.array(z.enum(['TRANSFER', 'DEPOSIT', 'WITHDRAWAL']))),
+  accountId: z.string().uuid().optional(),
+  /** Kind of box the money went into / came out of: cash box, e-wallet, InstaPay, bank, card machine. */
+  accountType: z.enum(['CASH_BOX', 'BANK', 'E_WALLET', 'INSTAPAY', 'CARD_CLEARING']).optional(),
+  from: z.coerce.date().optional(),
+  to: z.coerce.date().optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(200).default(50),
+});
+
+const day = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, 'تاريخ غير صحيح')
+  .refine((d) => {
+    const t = Date.parse(`${d}T00:00:00Z`);
+    return !Number.isNaN(t) && new Date(t).toISOString().startsWith(d);
+  }, 'تاريخ غير صحيح');
+const cairoDay = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Cairo' });
+const nextDay = (d: string) => new Date(Date.parse(`${d}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+const TXN_TYPES = [
+  'OPENING',
+  'SALE_RECEIPT',
+  'REFUND',
+  'EXPENSE',
+  'SUPPLIER_PAYMENT',
+  'SUPPLIER_REFUND',
+  'CARRIER_SETTLEMENT',
+  'TRANSFER_OUT',
+  'TRANSFER_IN',
+  'DEPOSIT',
+  'WITHDRAWAL',
+  'PAYROLL',
+  'SHIFT_DIFFERENCE',
+  'ADJUSTMENT',
+] as const;
+
+/** The one vault page: every box with its figures for the period, and all movements (filterable) below. */
+export const overviewSchema = z.object({
+  /** Shop days (Cairo). Default: today. */
+  from: day.optional(),
+  to: day.optional(),
+  accountId: z.string().uuid().optional(),
+  accountType: z.enum(['CASH_BOX', 'BANK', 'E_WALLET', 'INSTAPAY', 'CARD_CLEARING']).optional(),
+  /** Movement kinds, comma separated (e.g. "SALE_RECEIPT,REFUND"). */
+  txnType: z
+    .string()
+    .optional()
+    .transform((v) => (v ? v.split(',') : []))
+    .pipe(z.array(z.enum(TXN_TYPES))),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(200).default(50),
+});
+
 export const voucherSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('TRANSFER'), fromAccountId: z.string().uuid(), toAccountId: z.string().uuid(), amount, description: z.string().trim().min(3, 'اكتب البيان').max(300) }),
-  z.object({ type: z.literal('DEPOSIT'), toAccountId: z.string().uuid(), purpose: z.enum(['CAPITAL', 'OTHER_INCOME']), amount, description: z.string().trim().min(3, 'اكتب البيان').max(300) }),
-  z.object({ type: z.literal('WITHDRAWAL'), fromAccountId: z.string().uuid(), purpose: z.enum(['OWNER_DRAWINGS']), amount, description: z.string().trim().min(3, 'اكتب البيان').max(300) }),
+  z.object({
+    type: z.literal('DEPOSIT'),
+    toAccountId: z.string().uuid(),
+    purpose: z.enum(['CAPITAL', 'OTHER_INCOME']),
+    amount,
+    description: z.string().trim().min(3, 'اكتب البيان').max(300),
+    personName,
+  }),
+  z.object({ type: z.literal('WITHDRAWAL'), fromAccountId: z.string().uuid(), purpose: z.enum(['OWNER_DRAWINGS']), amount, description: z.string().trim().min(3, 'اكتب البيان').max(300), personName }),
 ]);
 
 @Injectable()
@@ -118,6 +194,80 @@ export class TreasuryService {
   }
 
   /**
+   * Vault page (owner, 2026-12-23: "حركة الخزنة" and "الحركة الإجمالية لخزنة" in one place). For the chosen days:
+   * each box's opening, in, out and closing (plus today's live balance), and the movements of all boxes in one list.
+   */
+  async overview(user: AuthUser, f: z.infer<typeof overviewSchema>) {
+    const from = f.from ?? cairoDay();
+    const to = f.to ?? from;
+    const start = cairoInstant(from, '00:00');
+    const end = cairoInstant(nextDay(to < from ? from : to), '00:00');
+    const visible = await this.accounts(user);
+    const ids = visible.map((a) => a.id);
+    const sums = ids.length
+      ? await this.prisma.$queryRaw<{ id: string; open: Prisma.Decimal; inn: Prisma.Decimal; out: Prisma.Decimal; n: bigint }[]>`
+          SELECT a.id,
+            COALESCE(SUM(t.amount) FILTER (WHERE t."createdAt" < ${start}), 0) AS open,
+            COALESCE(SUM(t.amount) FILTER (WHERE t."createdAt" >= ${start} AND t."createdAt" < ${end} AND t.amount > 0), 0) AS inn,
+            COALESCE(SUM(-t.amount) FILTER (WHERE t."createdAt" >= ${start} AND t."createdAt" < ${end} AND t.amount < 0), 0) AS out,
+            COUNT(t.id) FILTER (WHERE t."createdAt" >= ${start} AND t."createdAt" < ${end}) AS n
+          FROM financial_accounts a LEFT JOIN financial_transactions t ON t."accountId" = a.id
+          WHERE a.id = ANY(${ids}::uuid[]) GROUP BY a.id`
+      : [];
+    const byId = new Map(sums.map((s) => [s.id, s]));
+    const accounts = visible.map((a) => {
+      const s = byId.get(a.id);
+      const opening = D(s?.open ?? 0);
+      const inflow = D(s?.inn ?? 0);
+      const outflow = D(s?.out ?? 0);
+      return { ...a, opening: opening.toFixed(2), inflow: inflow.toFixed(2), outflow: outflow.toFixed(2), closing: opening.plus(inflow).minus(outflow).toFixed(2), movements: Number(s?.n ?? 0) };
+    });
+
+    const shown = accounts.filter((a) => (!f.accountId || a.id === f.accountId) && (!f.accountType || a.type === f.accountType)).map((a) => a.id);
+    const where: Prisma.FinancialTransactionWhereInput = { accountId: { in: shown }, createdAt: { gte: start, lt: end }, ...(f.txnType.length ? { type: { in: f.txnType } } : {}) };
+    const [total, rows, agg] = await Promise.all([
+      this.prisma.financialTransaction.count({ where }),
+      this.prisma.financialTransaction.findMany({ where, orderBy: { createdAt: 'desc' }, skip: (f.page - 1) * f.pageSize, take: f.pageSize }),
+      this.prisma.financialTransaction.groupBy({ by: ['type'], where, _sum: { amount: true }, _count: true }),
+    ]);
+    // Sum in and out separately (a type such as ADJUSTMENT can go both ways).
+    const signed = await this.prisma.$queryRaw<{ inn: Prisma.Decimal | null; out: Prisma.Decimal | null }[]>`
+      SELECT SUM(amount) FILTER (WHERE amount > 0) AS inn, -SUM(amount) FILTER (WHERE amount < 0) AS out
+      FROM financial_transactions
+      WHERE "accountId" = ANY(${shown}::uuid[]) AND "createdAt" >= ${start} AND "createdAt" < ${end}
+        ${f.txnType.length ? Prisma.sql`AND type::text = ANY(${f.txnType}::text[])` : Prisma.empty}`;
+    const inflow = D(signed[0]?.inn ?? 0);
+    const outflow = D(signed[0]?.out ?? 0);
+    const users = new Map(
+      (await this.prisma.user.findMany({ where: { id: { in: [...new Set(rows.map((r) => r.userId))] } }, select: { id: true, displayName: true } })).map((u) => [u.id, u.displayName]),
+    );
+    const names = new Map(accounts.map((a) => [a.id, a]));
+    return {
+      from,
+      to: to < from ? from : to,
+      accounts,
+      totals: { inflow: inflow.toFixed(2), outflow: outflow.toFixed(2), net: inflow.minus(outflow).toFixed(2) },
+      byType: agg.map((g) => ({ type: g.type, count: g._count, amount: (g._sum.amount ?? D(0)).toFixed(2) })),
+      total,
+      page: f.page,
+      pageSize: f.pageSize,
+      items: rows.map((r) => ({
+        id: r.id,
+        number: r.number,
+        createdAt: r.createdAt,
+        type: r.type,
+        amount: r.amount.toFixed(2),
+        balanceAfter: r.balanceAfter.toFixed(2),
+        description: r.description,
+        accountId: r.accountId,
+        accountName: names.get(r.accountId)?.name ?? '—',
+        accountType: names.get(r.accountId)?.type ?? null,
+        userName: users.get(r.userId) ?? null,
+      })),
+    };
+  }
+
+  /**
    * Treasury voucher (R19) — one transaction for the document, the journal and the balance changes.
    * A transfer touches only the two cash ledger accounts: it is never revenue or expense.
    */
@@ -148,35 +298,72 @@ export class TreasuryService {
         await moveMoney(tx, { accountId: to.id, amount: value, type: input.type === 'TRANSFER' ? 'TRANSFER_IN' : 'DEPOSIT', refType: 'CASH_VOUCHER', refId: id, journalEntryId, transferPairId: pair, description: `${number} — ${input.description}`, userId: user.id });
       }
       const v = await tx.cashVoucher.create({
-        data: { id, number, type: input.type, fromAccountId: from?.id ?? null, toAccountId: to?.id ?? null, amount: value, purpose, description: input.description, journalEntryId, branchId: branch.id, createdById: user.id },
+        data: {
+          id,
+          number,
+          type: input.type,
+          fromAccountId: from?.id ?? null,
+          toAccountId: to?.id ?? null,
+          amount: value,
+          purpose,
+          description: input.description,
+          personName: 'personName' in input ? input.personName : null,
+          journalEntryId,
+          branchId: branch.id,
+          createdById: user.id,
+        },
       });
-      await this.audit.record(tx, { ...ctx, branchId: branch.id }, { action: `finance.${input.type.toLowerCase()}`, entityType: 'CashVoucher', entityId: id, after: { number, amount: value.toFixed(2), from: from?.name, to: to?.name, purpose, description: input.description } });
+      await this.audit.record(
+        tx,
+        { ...ctx, branchId: branch.id },
+        {
+          action: `finance.${input.type.toLowerCase()}`,
+          entityType: 'CashVoucher',
+          entityId: id,
+          after: { number, amount: value.toFixed(2), from: from?.name, to: to?.name, purpose, description: input.description, personName: 'personName' in input ? input.personName : null },
+        },
+      );
       return { ...v, amount: v.amount.toFixed(2) };
     });
   }
 
-  async vouchers(user: AuthUser, f: { type?: 'TRANSFER' | 'DEPOSIT' | 'WITHDRAWAL'; accountId?: string; page: number; pageSize: number }) {
+  async vouchers(user: AuthUser, f: z.infer<typeof listVouchersSchema>) {
+    const typeIds = f.accountType ? (await this.prisma.financialAccount.findMany({ where: { type: f.accountType }, select: { id: true } })).map((a) => a.id) : null;
+    const and: Prisma.CashVoucherWhereInput[] = [
+      ...(f.accountId ? [{ OR: [{ fromAccountId: f.accountId }, { toAccountId: f.accountId }] }] : []),
+      ...(typeIds ? [{ OR: [{ fromAccountId: { in: typeIds } }, { toAccountId: { in: typeIds } }] }] : []),
+      ...(user.isSuperAdmin ? [] : [{ OR: [{ branchId: null }, { branchId: { in: user.branches.map((b) => b.id) } }] }]),
+    ];
     const where: Prisma.CashVoucherWhereInput = {
-      ...(f.type ? { type: f.type } : {}),
-      ...(f.accountId ? { OR: [{ fromAccountId: f.accountId }, { toAccountId: f.accountId }] } : {}),
-      ...(user.isSuperAdmin ? {} : { OR: [{ branchId: null }, { branchId: { in: user.branches.map((b) => b.id) } }] }),
+      ...(f.type.length ? { type: { in: f.type } } : {}),
+      ...(f.from || f.to ? { createdAt: { ...(f.from ? { gte: f.from } : {}), ...(f.to ? { lt: new Date(f.to.getTime() + 86_400_000) } : {}) } } : {}),
+      ...(and.length ? { AND: and } : {}),
     };
-    const [total, rows] = await Promise.all([
+    const [total, rows, sums] = await Promise.all([
       this.prisma.cashVoucher.count({ where }),
       this.prisma.cashVoucher.findMany({ where, orderBy: { createdAt: 'desc' }, skip: (f.page - 1) * f.pageSize, take: f.pageSize }),
+      this.prisma.cashVoucher.groupBy({ by: ['type'], where, _sum: { amount: true } }),
     ]);
+    const sumOf = (t: string) => (sums.find((x) => x.type === t)?._sum.amount ?? D(0)).toFixed(2);
     const accIds = [...new Set(rows.flatMap((r) => [r.fromAccountId, r.toAccountId]).filter((x): x is string => !!x))];
-    const accounts = new Map((await this.prisma.financialAccount.findMany({ where: { id: { in: accIds } }, select: { id: true, name: true } })).map((a) => [a.id, a.name]));
-    const users = new Map((await this.prisma.user.findMany({ where: { id: { in: [...new Set(rows.map((r) => r.createdById))] } }, select: { id: true, displayName: true } })).map((u) => [u.id, u.displayName]));
+    const accRows = await this.prisma.financialAccount.findMany({ where: { id: { in: accIds } }, select: { id: true, name: true, type: true } });
+    const accounts = new Map(accRows.map((a) => [a.id, a.name]));
+    const accType = new Map(accRows.map((a) => [a.id, a.type]));
+    const users = new Map(
+      (await this.prisma.user.findMany({ where: { id: { in: [...new Set(rows.map((r) => r.createdById))] } }, select: { id: true, displayName: true } })).map((u) => [u.id, u.displayName]),
+    );
     return {
       total,
       page: f.page,
       pageSize: f.pageSize,
+      totals: { deposits: sumOf('DEPOSIT'), withdrawals: sumOf('WITHDRAWAL'), transfers: sumOf('TRANSFER') },
       items: rows.map((r) => ({
         ...r,
         amount: r.amount.toFixed(2),
-        fromName: r.fromAccountId ? accounts.get(r.fromAccountId) ?? null : null,
-        toName: r.toAccountId ? accounts.get(r.toAccountId) ?? null : null,
+        fromName: r.fromAccountId ? (accounts.get(r.fromAccountId) ?? null) : null,
+        toName: r.toAccountId ? (accounts.get(r.toAccountId) ?? null) : null,
+        fromType: r.fromAccountId ? (accType.get(r.fromAccountId) ?? null) : null,
+        toType: r.toAccountId ? (accType.get(r.toAccountId) ?? null) : null,
         userName: users.get(r.createdById) ?? null,
       })),
     };
@@ -215,6 +402,12 @@ export class TreasuryController {
     return this.treasury.statement(user, parse(uuid, id), q.from, q.to, q.page, q.pageSize);
   }
 
+  @Get('treasury/overview')
+  @RequirePermission('finance.accounts.manage')
+  overview(@CurrentUser() user: AuthUser, @Query() query: unknown) {
+    return this.treasury.overview(user, parse(overviewSchema, query));
+  }
+
   @Post('treasury/vouchers')
   @RequirePermission('finance.accounts.manage')
   voucher(@CurrentUser() user: AuthUser, @Body() body: unknown, @Req() req: AppRequest) {
@@ -224,10 +417,6 @@ export class TreasuryController {
   @Get('treasury/vouchers')
   @RequirePermission('finance.accounts.manage')
   vouchers(@CurrentUser() user: AuthUser, @Query() query: unknown) {
-    const q = parse(
-      z.object({ type: z.enum(['TRANSFER', 'DEPOSIT', 'WITHDRAWAL']).optional(), accountId: z.string().uuid().optional(), page: z.coerce.number().int().min(1).default(1), pageSize: z.coerce.number().int().min(1).max(200).default(50) }),
-      query,
-    );
-    return this.treasury.vouchers(user, q);
+    return this.treasury.vouchers(user, parse(listVouchersSchema, query));
   }
 }

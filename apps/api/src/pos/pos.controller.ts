@@ -5,7 +5,8 @@ import { AppRequest, AuthUser } from '../auth/auth.types';
 import { auditCtx, CurrentUser, RequirePermission } from '../auth/decorators';
 import { AppError } from '../common/errors';
 import { parse, uuid } from '../common/validation';
-import { cancelSchema, returnSchema, ReturnsService } from './returns.service';
+import { editInvoiceSchema, InvoiceEditService } from './invoice-edit.service';
+import { cancelSchema, listReturnsSchema, returnSchema, ReturnsService } from './returns.service';
 import { heldSchema, listInvoicesSchema, saleSchema, SalesService } from './sales.service';
 import { DEVICE_HEADER } from './shifts.service';
 
@@ -25,6 +26,7 @@ export class PosController {
   constructor(
     private readonly sales: SalesService,
     private readonly returns: ReturnsService,
+    private readonly edits: InvoiceEditService,
   ) {}
 
   @Get('pos/payment-methods')
@@ -90,6 +92,20 @@ export class PosController {
     return this.sales.markPrinted(user, ctxOf(req), parse(uuid, id));
   }
 
+  /** An issued invoice by its exact number, ready for editing (the till's invoice-number box). Admins only. */
+  @Get('pos/invoices/by-number/:number')
+  @RequirePermission('sales.invoice.edit')
+  forEdit(@CurrentUser() user: AuthUser, @Param('number') number: string) {
+    return this.edits.byNumber(user, parse(z.string().trim().min(1).max(40), number));
+  }
+
+  @Post('invoices/:id/edit')
+  @HttpCode(200)
+  @RequirePermission('sales.invoice.edit')
+  edit(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() body: unknown, @Req() req: AppRequest) {
+    return this.edits.edit(user, ctxOf(req), parse(uuid, id), parse(editInvoiceSchema, body));
+  }
+
   /** Permission is checked inside (cancel right OR supervisor approval token). */
   @Post('invoices/:id/cancel')
   @HttpCode(200)
@@ -103,6 +119,12 @@ export class PosController {
   @RequirePermission('sales.invoice.view')
   createReturn(@CurrentUser() user: AuthUser, @Body() body: unknown, @Req() req: AppRequest) {
     return this.returns.create(user, ctxOf(req), req.header(DEVICE_HEADER), idempotencyKey(req), parse(returnSchema, body));
+  }
+
+  @Get('returns')
+  @RequirePermission('sales.invoice.view')
+  listReturns(@CurrentUser() user: AuthUser, @Query() query: unknown) {
+    return this.returns.list(user, parse(listReturnsSchema, query));
   }
 
   @Get('returns/:id')

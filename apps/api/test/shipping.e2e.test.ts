@@ -181,7 +181,7 @@ describe('customers & shipping', () => {
       await owner.post(`/orders/${o.a.id}/status`, { status: 'OUT_FOR_DELIVERY' });
       const d = await owner.post(`/orders/${o.a.id}/deliver`, {});
       expect(d.status, JSON.stringify(d.body)).toBe(200);
-      expect(d.body.invoiceNumber).toBe('INV-01-000001');
+      expect(d.body.invoiceNumber).toMatch(/^\d{4,}$/);
       const inv = await prisma.salesInvoice.findUniqueOrThrow({ where: { id: d.body.invoiceId }, include: { items: true } });
       expect([inv.channel, inv.grandTotal.toFixed(2), inv.shippingFee.toFixed(2), inv.costTotal.toFixed(2)]).toEqual(['SHIPPING', '360.00', '60.00', '150.00']);
       const ord = await order(o.a.id);

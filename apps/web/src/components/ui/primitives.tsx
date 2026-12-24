@@ -1,13 +1,49 @@
 import * as React from 'react';
+import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 
-export const Input = React.forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLInputElement>>(({ className, ...props }, ref) => (
+const inputClass =
+  'flex h-9 w-full rounded-md border border-stone-300 bg-surface px-3 py-1 text-sm shadow-sm transition-colors placeholder:text-stone-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold disabled:cursor-not-allowed disabled:opacity-50 aria-[invalid=true]:border-red-600';
+
+/** Today in Cairo as yyyy-mm-dd (the shop's day, whatever the computer's clock zone). */
+export const cairoToday = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Cairo' });
+
+/**
+ * Every date field in the system gets a small "Today" link under it. It sets the value the same way typing does,
+ * so each page's own onChange runs unchanged. Width classes given to the field apply to the whole block.
+ */
+const DateInput = React.forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLInputElement>>(({ className, ...props }, ref) => {
+  const { t } = useTranslation();
+  const inner = React.useRef<HTMLInputElement>(null);
+  React.useImperativeHandle(ref, () => inner.current!);
+  const today = cairoToday();
+  const allowed = !(props.min && today < String(props.min)) && !(props.max && today > String(props.max));
+  const setToday = () => {
+    const el = inner.current;
+    if (!el) return;
+    // React tracks the value itself: set it through the native setter so React sees a real change.
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(el, today);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  return (
+    <div className={cn('flex w-full flex-col items-start gap-0.5', className)}>
+      <input ref={inner} type="date" className={inputClass} {...props} />
+      {!props.disabled && !props.readOnly && allowed && (
+        // Stays in place (only hidden) when the date is already today, so the page does not jump.
+        <button type="button" tabIndex={-1} onClick={setToday} className={cn('px-1 text-xs leading-4 text-olive hover:underline dark:text-gold', props.value === today && 'invisible')}>
+          {t('common.today')}
+        </button>
+      )}
+    </div>
+  );
+});
+DateInput.displayName = 'DateInput';
+
+export const Input = React.forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLInputElement>>(({ className, ...props }, ref) =>
+  props.type === 'date' ? <DateInput ref={ref} className={className} {...props} /> : (
   <input
     ref={ref}
-    className={cn(
-      'flex h-9 w-full rounded-md border border-stone-300 bg-surface px-3 py-1 text-sm shadow-sm transition-colors placeholder:text-stone-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold disabled:cursor-not-allowed disabled:opacity-50 aria-[invalid=true]:border-red-600',
-      className,
-    )}
+    className={cn(inputClass, className)}
     {...props}
   />
 ));

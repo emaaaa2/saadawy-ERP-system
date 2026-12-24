@@ -164,6 +164,37 @@ function ShiftFigures({ s }: { s: ShiftSummary }) {
           </div>
         </div>
       )}
+      {s.status === 'CLOSED' && s.methods.some((m) => m.counted !== null) && (
+        <div>
+          <p className="mb-1 text-sm font-semibold text-gold">{t('shifts.methodCount')}</p>
+          <Table>
+            <thead>
+              <Tr className="hover:bg-transparent">
+                <Th>{t('shifts.method')}</Th>
+                <Th>{t('shifts.expected')}</Th>
+                <Th>{t('shifts.counted')}</Th>
+                <Th>{t('shifts.difference')}</Th>
+              </Tr>
+            </thead>
+            <tbody>
+              <Tr>
+                <Td>{t('shifts.cash')}</Td>
+                <Td className="tabular">{formatMoney(s.expectedCash, locale)}</Td>
+                <Td className="tabular">{formatMoney(s.countedCash, locale)}</Td>
+                <Td className={cn('font-semibold tabular', diffClass(s.difference))}>{formatMoney(s.difference, locale)}</Td>
+              </Tr>
+              {s.methods.map((m) => (
+                <Tr key={m.methodId}>
+                  <Td>{locale === 'en' ? m.nameEn : m.nameAr}</Td>
+                  <Td className="tabular">{formatMoney(m.expected, locale)}</Td>
+                  <Td className="tabular">{m.counted === null ? '—' : formatMoney(m.counted, locale)}</Td>
+                  <Td className={cn('font-semibold tabular', diffClass(m.difference))}>{m.difference === null ? '—' : formatMoney(m.difference, locale)}</Td>
+                </Tr>
+              ))}
+            </tbody>
+          </Table>
+        </div>
+      )}
       <p className="text-xs text-stone-500">
         {s.number} · {t('shifts.openedBy')}: {s.openedByName} · {formatDateTime(s.openedAt, locale)}
       </p>
@@ -177,9 +208,17 @@ function CloseShiftDialog({ shift, onClose }: { shift: ShiftSummary; onClose: ()
   const qc = useQueryClient();
   const [counted, setCounted] = useState('');
   const [notes, setNotes] = useState('');
+  // One count per wallet / InstaPay / card machine, read off the phone or the machine's end-of-day slip.
+  const [methodCounts, setMethodCounts] = useState<Record<string, string>>({});
   const diff = counted ? Number(counted) - Number(shift.expectedNow ?? 0) : null;
+  const allCounted = counted !== '' && shift.methods.every((m) => (methodCounts[m.methodId] ?? '') !== '');
   const close = useMutation({
-    mutationFn: () => api.post<ShiftSummary>(`/shifts/${shift.id}/close`, { countedCash: counted, notes: notes || null }),
+    mutationFn: () =>
+      api.post<ShiftSummary>(`/shifts/${shift.id}/close`, {
+        countedCash: counted,
+        notes: notes || null,
+        methodCounts: shift.methods.map((m) => ({ methodId: m.methodId, counted: methodCounts[m.methodId] })),
+      }),
     onSuccess: (s) => {
       toast.success(t('shifts.closed_ok', { diff: formatMoney(s.difference, locale) }));
       for (const k of ['pos-current', 'shifts', 'financial-accounts']) void qc.invalidateQueries({ queryKey: [k] });
@@ -209,6 +248,35 @@ function CloseShiftDialog({ shift, onClose }: { shift: ShiftSummary; onClose: ()
               {t('shifts.difference')}: {formatMoney(diff, locale)} {diff < 0 ? `(${t('shifts.shortage')})` : diff > 0 ? `(${t('shifts.overage')})` : ''}
             </p>
           )}
+          {shift.methods.length > 0 && (
+            <div className="grid gap-2 rounded-md border border-stone-200 p-3">
+              <p className="text-sm font-semibold">{t('shifts.methodCount')}</p>
+              <p className="text-xs text-stone-500">{t('shifts.methodCountHint')}</p>
+              {shift.methods.map((m) => {
+                const v = methodCounts[m.methodId] ?? '';
+                const d = v === '' ? null : Number(v) - Number(m.expected);
+                return (
+                  <div key={m.methodId} className="grid grid-cols-[1fr_8rem] items-center gap-2">
+                    <div className="text-sm">
+                      {locale === 'en' ? m.nameEn : m.nameAr}
+                      <div className="text-xs text-stone-500">
+                        {t('shifts.expected')}: <span className="tabular">{formatMoney(m.expected, locale)}</span>
+                        {d !== null && d !== 0 && <span className={cn('ms-2 font-semibold', diffClass(String(d)))}>{formatMoney(d, locale)}</span>}
+                      </div>
+                    </div>
+                    <Input
+                      dir="ltr"
+                      inputMode="decimal"
+                      aria-label={locale === 'en' ? m.nameEn : m.nameAr}
+                      value={v}
+                      onChange={(e) => setMethodCounts((c) => ({ ...c, [m.methodId]: e.target.value }))}
+                      required
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          )}
           <Field label={t('pos.notes')}>
             <Input value={notes} onChange={(e) => setNotes(e.target.value)} />
           </Field>
@@ -216,7 +284,7 @@ function CloseShiftDialog({ shift, onClose }: { shift: ShiftSummary; onClose: ()
             <Button type="button" variant="outline" onClick={onClose}>
               {t('common.cancel')}
             </Button>
-            <Button type="submit" variant="destructive" disabled={close.isPending || counted === ''}>
+            <Button type="submit" variant="destructive" disabled={close.isPending || !allCounted}>
               {t('pos.closeShift')}
             </Button>
           </DialogFooter>

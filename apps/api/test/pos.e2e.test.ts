@@ -27,7 +27,11 @@ describe('point of sale', () => {
   const cash = (amount: string) => ({ methodId: m.CASH, amount });
   const onHand = async (variantId: string) =>
     (await prisma.inventoryBalance.findFirst({ where: { variantId, location: { condition: 'SELLABLE' } } }))?.onHand ?? 0;
-  const boxBalance = async () => (await prisma.financialAccount.findFirstOrThrow({ where: { devices: { some: { id: deviceId } } } })).balance.toFixed(2);
+  // The box of the cashier who opened the till's latest shift (cash boxes belong to cashiers, not devices).
+  const boxBalance = async () => {
+    const shift = await prisma.shift.findFirstOrThrow({ where: { deviceId }, orderBy: { openedAt: 'desc' } });
+    return (await prisma.financialAccount.findUniqueOrThrow({ where: { id: shift.cashAccountId } })).balance.toFixed(2);
+  };
 
   async function expectBooksReconcile() {
     const [s] = await prisma.$queryRaw<{ v: string | null }[]>`
@@ -94,19 +98,34 @@ describe('point of sale', () => {
       shiftId = s.body.id;
       expect((await owner.post('/shifts/open', { countedCash: '0' }).set('X-Device-Id', deviceId)).status).toBe(409);
     });
+
+    it("the shift's cash goes into the cashier's own box; one cashier cannot have two open shifts", async () => {
+      const shift = await prisma.shift.findUniqueOrThrow({ where: { id: shiftId }, include: { cashAccount: true } });
+      const me = (await owner.get('/auth/me')).body.user as { id: string; displayName: string };
+      expect(shift.cashAccount).toMatchObject({ userId: me.id, type: 'CASH_BOX', name: `خزنة ${me.displayName}` });
+      const current = await owner.get('/shifts/current').set('X-Device-Id', deviceId);
+      expect(current.body.myBox.id).toBe(shift.cashAccountId);
+      // The same cashier on a second till: refused while the first shift is open, and no second box is made.
+      const second = (await owner.post('/devices', { code: 'C9', name: 'جهاز تاني' })).body.id;
+      const again = await owner.post('/shifts/open', { countedCash: '0' }).set('X-Device-Id', second);
+      expect(again.status).toBe(409);
+      expect(again.body.error.message).toContain('C1');
+      expect(await prisma.financialAccount.count({ where: { userId: me.id } })).toBe(1);
+      await owner.patch(`/devices/${second}`, { status: 'INACTIVE' });
+    });
   });
 
   describe('selling', () => {
     it('posts a sale in one go: number, stock, cost, cash with change, journal', async () => {
       // The till shows the coming number while selling; asking for it reserves nothing.
       const next = () => owner.get('/pos/next-number').set('X-Device-Id', deviceId);
-      expect((await next()).body.number).toBe('INV-01-000001');
-      expect((await next()).body.number).toBe('INV-01-000001');
+      expect((await next()).body.number).toBe('1000');
+      expect((await next()).body.number).toBe('1000');
       expect((await owner.get('/pos/next-number')).status).toBe(428);
       const r = await at(owner).sell({ lines: [{ variantId: v.a, quantity: 2 }], payments: [cash('250')] });
       expect(r.status, JSON.stringify(r.body)).toBe(201);
-      expect(r.body.number).toBe('INV-01-000001');
-      expect((await next()).body.number).toBe('INV-01-000002');
+      expect(r.body.number).toBe('1000');
+      expect((await next()).body.number).toBe('1001');
       expect(r.body.grandTotal).toBe('200');
       expect(r.body.changeDue).toBe('50');
       expect(r.body.costTotal).toBe('100');
@@ -155,11 +174,11 @@ describe('point of sale', () => {
       expect(ok).toHaveLength(5);
       expect(results.find((r) => r.status !== 201)!.body.error.code).toBe('INSUFFICIENT_STOCK');
       expect(await onHand(v.c)).toBe(0);
-      const nums = ok.map((r) => Number(r.body.number.split('-')[2])).sort((x, y) => x - y);
+      const nums = ok.map((r) => Number(r.body.number)).sort((x, y) => x - y);
       expect(nums[4]! - nums[0]!).toBe(4); // gapless even though one sale failed
       expect(new Set(ok.map((r) => r.body.number)).size).toBe(5); // never two invoices with one number
       const shown = (await owner.get('/pos/next-number').set('X-Device-Id', deviceId)).body.number;
-      expect(Number(shown.split('-')[2])).toBe(nums[4]! + 1);
+      expect(Number(shown)).toBe(nums[4]! + 1);
       await expectBooksReconcile();
     });
   });
@@ -273,6 +292,25 @@ describe('point of sale', () => {
       await expectBooksReconcile();
     });
 
+    it('lists every return with its type, invoice and refund; filters by type and invoice number', async () => {
+      const all = await owner.get('/returns');
+      expect(all.status, JSON.stringify(all.body)).toBe(200);
+      expect(all.body.total).toBe(4); // partial, damaged, exchange, cancellation
+      const kinds = (all.body.items as { kind: string }[]).map((r) => r.kind).sort();
+      expect(kinds).toEqual(['CANCEL', 'EXCHANGE', 'FULL', 'PARTIAL']); // the damaged return took the last piece of the first invoice
+      const first = (all.body.items as { number: string; refundTotal: string; cashRefund: string; pieces: number; itemNames: string[]; invoice: { number: string } }[]).find(
+        (r) => r.number === 'RET-01-000001',
+      )!;
+      expect(first).toMatchObject({ refundTotal: '100.00', cashRefund: '100.00', pieces: 1, invoice: { number: inv.first!.number } });
+      expect(first.itemNames).toHaveLength(1);
+      const cancels = await owner.get('/returns?kind=CANCEL');
+      expect(cancels.body.items.map((r: { kind: string }) => r.kind)).toEqual(['CANCEL']);
+      expect((await owner.get('/returns?kind=FULL')).body.total).toBe(1); // the cancellation is not counted as a customer return
+      const byInvoice = await owner.get(`/returns?q=${inv.first!.number}`);
+      expect(byInvoice.body.total).toBe(2);
+      expect(Number(all.body.totals.refund)).toBeGreaterThan(0);
+    });
+
     it('returns and payments are immutable', async () => {
       await expect(prisma.$executeRawUnsafe(`UPDATE returns SET reason = 'x'`)).rejects.toThrow(/append-only/);
       await expect(prisma.$executeRawUnsafe(`DELETE FROM payments`)).rejects.toThrow(/append-only/);
@@ -307,9 +345,19 @@ describe('point of sale', () => {
       expect(cur.body.shift.id).toBe(shiftId);
       expect(cur.body.shift.sales.invoices).toBeGreaterThan(5);
       const expected = Number(cur.body.shift.expectedNow);
-      const close = await owner.post(`/shifts/${shiftId}/close`, { countedCash: (expected - 10).toFixed(2) });
+      // Wallet, InstaPay and both card machines are counted too; InstaPay shows 5 less than the shift took.
+      const methods = cur.body.shift.methods as { methodId: string; kind: string; nameEn: string; expected: string }[];
+      expect(methods.map((x) => x.nameEn)).toEqual(expect.arrayContaining(['E-wallet', 'InstaPay', 'Fawry machine', 'Paymob machine']));
+      const insta = methods.find((x) => x.kind === 'INSTAPAY')!;
+      expect(Number(insta.expected)).toBeGreaterThanOrEqual(50);
+      const methodCounts = methods.map((x) => ({ methodId: x.methodId, counted: x.kind === 'INSTAPAY' ? (Number(x.expected) - 5).toFixed(2) : x.expected }));
+      const close = await owner.post(`/shifts/${shiftId}/close`, { countedCash: (expected - 10).toFixed(2), methodCounts });
       expect(close.status, JSON.stringify(close.body)).toBe(200);
       expect(close.body.difference).toBe('-10');
+      const counted = close.body.methods as { kind: string; difference: string }[];
+      expect(counted.find((x) => x.kind === 'INSTAPAY')!.difference).toBe('-5.00');
+      expect(counted.filter((x) => x.kind !== 'INSTAPAY').every((x) => x.difference === '0.00')).toBe(true);
+      // Recorded for review only: the shortage booked is the cash one alone.
       expect(await boxBalance()).toBe((expected - 10).toFixed(2));
       expect(Number(await accountBalance(prisma, ACCOUNTS.SHIFT_SHORTAGE))).toBeCloseTo(10, 2);
       const approve = await owner.post(`/shifts/${shiftId}/approve`);

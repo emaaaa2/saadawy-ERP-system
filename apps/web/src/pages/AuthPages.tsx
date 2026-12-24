@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Languages, Moon, Sun } from 'lucide-react';
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router';
 import { toast } from 'sonner';
@@ -53,6 +53,11 @@ export function LoginPage() {
     },
   });
 
+  // On the owner's own computer, with AUTO_LOGIN_USER set and that account without a password, skip this page.
+  useEffect(() => {
+    api.post<Me | undefined>('/auth/auto').then((me) => me && setMe(me)).catch(() => undefined);
+  }, [setMe]);
+
   const submit = (e: FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -71,7 +76,7 @@ export function LoginPage() {
             <Input id="username" autoComplete="username" autoFocus dir="ltr" value={username} onChange={(e) => setUsername(e.target.value)} required />
           </Field>
           <Field label={t('auth.password')} htmlFor="password">
-            <Input id="password" type="password" autoComplete="current-password" dir="ltr" value={password} onChange={(e) => setPassword(e.target.value)} required />
+            <Input id="password" type="password" autoComplete="current-password" dir="ltr" value={password} onChange={(e) => setPassword(e.target.value)} />
           </Field>
           {error && <p role="alert" className="rounded-md bg-red-50 p-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-300">{error}</p>}
           <Button type="submit" size="lg" disabled={login.isPending}>
@@ -206,7 +211,7 @@ export function ChangePasswordPage({ forced }: { forced?: boolean }) {
       <CardContent>
         <form onSubmit={submit} className="grid gap-4">
           <Field label={t('auth.currentPassword')} error={errors.currentPassword}>
-            <Input type="password" dir="ltr" autoComplete="current-password" value={form.currentPassword} onChange={set('currentPassword')} required />
+            <Input type="password" dir="ltr" autoComplete="current-password" value={form.currentPassword} onChange={set('currentPassword')} />
           </Field>
           <Field label={t('auth.newPassword')} error={errors.newPassword} hint={t('auth.passwordHint')}>
             <Input type="password" dir="ltr" autoComplete="new-password" value={form.newPassword} onChange={set('newPassword')} required />

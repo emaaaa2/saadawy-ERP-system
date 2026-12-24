@@ -6,7 +6,7 @@ import { AuditContext, AuditService } from '../audit/audit.service';
 import { assertBranchAccess } from '../auth/auth.guard';
 import { AuthUser } from '../auth/auth.types';
 import { AppError } from '../common/errors';
-import { branchDocument, nextSequence } from '../common/sequences';
+import { INVOICE_SEQUENCE, nextInvoiceNumber, nextSequence } from '../common/sequences';
 import { conflict, notFound } from '../common/validation';
 import { ledgerCodeOf, moveMoney } from '../finance/cash';
 import { ACCOUNTS, postJournal } from '../finance/ledger';
@@ -14,15 +14,16 @@ import { applyMovement, defaultLocation } from '../inventory/inventory.engine';
 import { PrismaService } from '../prisma/prisma.service';
 import { verifyOverride } from './override';
 import { requireDevice, requireOpenShift } from './shifts.service';
+import { VouchersService } from './vouchers.service';
 
 type Tx = Prisma.TransactionClient;
 const D = (v: { toString(): string } | string | number) => new Prisma.Decimal(v.toString());
 
-const decimal = z
+export const decimal = z
   .union([z.string(), z.number()])
   .transform((v) => String(v).trim())
   .refine((v) => /^\d+(\.\d{1,2})?$/.test(v), 'رقم غير صحيح');
-const discount = z.object({ type: z.enum(['PERCENT', 'AMOUNT']), value: decimal }).nullable().optional();
+export const discount = z.object({ type: z.enum(['PERCENT', 'AMOUNT']), value: decimal }).nullable().optional();
 
 export const saleLineSchema = z.object({
   variantId: z.string().uuid(),
@@ -52,6 +53,8 @@ export const saleSchema = z.object({
   salespersonId: z.string().uuid().optional().nullable(),
   payments: z.array(paymentLineSchema).max(10).default([]),
   approvalToken: z.string().max(2000).optional().nullable(),
+  /** Purchase voucher the cashier activated: pays up to the invoice total; whatever is left of it is forfeited. */
+  voucherCode: z.string().trim().min(4).max(20).optional().nullable(),
   heldInvoiceId: z.string().uuid().optional().nullable(),
   notes: z.string().trim().max(500).optional().nullable(),
 });
@@ -111,13 +114,30 @@ const invoiceInclude = {
   device: { select: { code: true, name: true } },
   shift: { select: { number: true } },
   branch: { select: { code: true, nameAr: true, nameEn: true, address: true, phone: true } },
+  voucher: { select: { code: true, amount: true } },
+  edits: { orderBy: { editNo: 'asc' } },
 } satisfies Prisma.SalesInvoiceInclude;
+
+/**
+ * Payment rows are append-only: correcting an invoice's payments adds rows (minus the old, plus the new). What the
+ * invoice was paid with is their net, one line per method, account and reference.
+ */
+export function netPayments<T extends { methodId: string; financialAccountId: string; reference: string | null; amount: Prisma.Decimal }>(rows: T[]): T[] {
+  const net = new Map<string, T>();
+  for (const p of rows) {
+    const key = `${p.methodId}|${p.financialAccountId}|${p.reference ?? ''}`;
+    const seen = net.get(key);
+    net.set(key, seen ? { ...seen, amount: seen.amount.plus(p.amount) } : p);
+  }
+  return [...net.values()].filter((p) => !p.amount.isZero());
+}
 
 @Injectable()
 export class SalesService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
+    private readonly vouchers: VouchersService,
   ) {}
 
   // ───────────────────────── helpers ─────────────────────────
@@ -225,7 +245,10 @@ export class SalesService {
     // Payments: only cash may exceed what is due (change is given back in cash).
     const grand = calc.grandTotal;
     const credit = sc.creditAmount ? dec(sc.creditAmount.toString()) : dec(0);
-    const due = grand.minus(credit);
+    // A purchase voucher pays after any exchange credit, up to what is still due; the rest of it is forfeited.
+    const voucher = input.voucherCode ? await this.vouchers.useInTx(tx, input.voucherCode, D(toMoney(grand.minus(credit)).toFixed(2))) : null;
+    const voucherApplied = voucher ? dec(voucher.applied.toString()) : dec(0);
+    const due = grand.minus(credit).minus(voucherApplied);
     const methods = await tx.paymentMethod.findMany({ where: { id: { in: input.payments.map((p) => p.methodId) } } });
     const methodById = new Map(methods.map((m) => [m.id, m]));
     for (const p of input.payments) {
@@ -248,7 +271,7 @@ export class SalesService {
     const invoiceId = crypto.randomUUID();
     const accountIds = [...new Set(input.payments.map((p) => { const m = methodById.get(p.methodId)!; return m.usesDeviceCashBox ? shift.cashAccountId : m.financialAccountId; }).filter((x): x is string => !!x))];
     const codeOf = new Map(await Promise.all(accountIds.map(async (id) => [id, await ledgerCodeOf(tx, id)] as const)));
-    const number = (await branchDocument(tx, 'INV', device.branch.code)).formatted;
+    const number = (await nextInvoiceNumber(tx)).formatted;
 
     // Stock out line by line (FEFO; expired batches are never sold).
     let costTotal = dec(0);
@@ -309,6 +332,13 @@ export class SalesService {
     const lines = [
       ...(await Promise.all([...applied.values()].map(async (a) => ({ account: codeOf.get(a.accountId) ?? (await ledgerCodeOf(tx, a.accountId)), debit: a.amount })))),
       ...(credit.isZero() ? [] : [{ account: ACCOUNTS.EXCHANGE_CLEARING, debit: D(credit.greaterThan(grand) ? grand.toFixed(2) : credit.toFixed(2)) }]),
+      // The voucher leaves the liability in full: the spent part pays the sale, the unspent part is forfeited.
+      ...(voucher
+        ? [
+            { account: ACCOUNTS.PURCHASE_VOUCHERS, debit: voucher.voucher.amount },
+            { account: voucher.voucher.source === 'MANUAL' ? ACCOUNTS.VOUCHER_GIFTS : ACCOUNTS.OTHER_INCOME, credit: voucher.forfeited },
+          ]
+        : []),
       { account: ACCOUNTS.SALES, credit: grandD },
       { account: ACCOUNTS.COGS, debit: cost },
       { account: ACCOUNTS.INVENTORY, credit: cost },
@@ -339,6 +369,8 @@ export class SalesService {
         paidTotal: D(paid.toFixed(2)),
         changeDue: D(change.toFixed(2)),
         creditTotal: D((credit.greaterThan(grand) ? grand : credit).toFixed(2)),
+        voucherId: voucher?.voucher.id ?? null,
+        voucherApplied: voucher ? voucher.applied : D(0),
         costTotal: cost,
         discountApprovedById: approver,
         notes: input.notes ?? null,
@@ -347,6 +379,7 @@ export class SalesService {
     });
     await tx.salesItem.createMany({ data: items });
     if (paymentRows.length) await tx.payment.createMany({ data: paymentRows });
+    if (voucher) await this.vouchers.markUsedInTx(tx, { ...sc.ctx, deviceId: device.id }, voucher.voucher.id, { id: invoiceId, number, branchId: device.branchId }, voucher.applied, voucher.forfeited, user.id);
     for (const a of applied.values()) {
       await moveMoney(tx, { accountId: a.accountId, amount: a.amount, type: 'SALE_RECEIPT', refType: 'SALES_INVOICE', refId: invoiceId, journalEntryId, description: number, userId: user.id });
     }
@@ -363,6 +396,7 @@ export class SalesService {
         discount: calc.lineDiscountTotal.plus(calc.invoiceDiscountTotal).toFixed(2),
         ...(approver ? { discountApprovedBy: approver } : {}),
         ...(sc.viaExchangeOf ? { exchangeOf: sc.viaExchangeOf } : {}),
+        ...(voucher ? { voucher: voucher.voucher.code, voucherApplied: voucher.applied.toFixed(2) } : {}),
       },
     });
     return invoiceId;
@@ -376,23 +410,21 @@ export class SalesService {
 
   /**
    * The number the next invoice of this till's branch will get, for display while the cashier works. Read-only: it
-   * reserves nothing. The real number is taken when the sale is confirmed (one counter per branch, row-locked), so if
+   * reserves nothing. The real number is taken when the sale is confirmed (one counter for the shop, row-locked), so if
    * another till confirms first this one simply moves on to the following number; two invoices never share a number.
    */
   async nextInvoiceNumber(user: AuthUser, deviceId: string | undefined) {
-    const device = await requireDevice(this.prisma, user, deviceId);
-    const key = `INV:${device.branch.code}`;
-    const row = await this.prisma.documentSequence.findUnique({ where: { key } });
-    const value = row?.nextValue ?? 1n;
-    const padding = row?.padding ?? 6;
-    const prefix = row?.prefix ?? `INV-${device.branch.code}-`;
-    return { number: `${prefix}${padding > 0 ? value.toString().padStart(padding, '0') : value.toString()}` };
+    await requireDevice(this.prisma, user, deviceId);
+    const row = await this.prisma.documentSequence.findUnique({ where: { key: INVOICE_SEQUENCE.key } });
+    return { number: (row?.nextValue ?? BigInt(INVOICE_SEQUENCE.start)).toString() };
   }
 
   /** Idempotent: the same Idempotency-Key always returns the same invoice and never sells twice (R10). */
   async create(user: AuthUser, ctx: AuditContext, deviceId: string | undefined, idempotencyKey: string, input: z.infer<typeof saleSchema>) {
     const existing = await this.prisma.salesInvoice.findUnique({ where: { idempotencyKey } });
     if (existing) return this.replay(existing, user);
+    // Taken out of the website first (outside the transaction: it is a call over the internet).
+    if (input.voucherCode) await this.vouchers.holdOnWebsite(input.voucherCode);
     try {
       const id = await this.prisma.$transaction((tx) => this.postSaleInTx(tx, { user, ctx, deviceId, idempotencyKey }, input), { timeout: 30_000 });
       return { replayed: false, invoice: await this.get(user, id) };
@@ -490,13 +522,15 @@ export class SalesService {
     if (!inv || inv.status === 'DRAFT') throw notFound('الفاتورة');
     assertBranchAccess(user, inv.branchId);
     const showProfit = user.permissions.has('reports.view_profit') || user.permissions.has('products.view_cost');
-    const userIds = [inv.createdById, inv.discountApprovedById, ...inv.returns.map((r) => r.createdById)].filter((x): x is string => !!x);
+    const userIds = [inv.createdById, inv.discountApprovedById, ...inv.edits.map((e) => e.createdById), ...inv.returns.map((r) => r.createdById)].filter((x): x is string => !!x);
     const users = new Map((await this.prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, displayName: true } })).map((u) => [u.id, u.displayName]));
     const returnedByItem = new Map<string, Prisma.Decimal>();
     for (const r of inv.returns) for (const ri of r.items) returnedByItem.set(ri.salesItemId, (returnedByItem.get(ri.salesItemId) ?? D(0)).plus(ri.refundAmount));
     const salesperson = inv.salespersonId ? await this.prisma.employee.findUnique({ where: { id: inv.salespersonId }, select: { name: true } }) : null;
     return {
       ...inv,
+      payments: netPayments(inv.payments),
+      edits: inv.edits.map((e) => ({ ...e, createdByName: users.get(e.createdById) ?? null })),
       createdByName: users.get(inv.createdById) ?? null,
       salespersonName: salesperson?.name ?? null,
       discountApprovedByName: inv.discountApprovedById ? users.get(inv.discountApprovedById) ?? null : null,
@@ -550,7 +584,7 @@ export class SalesService {
       page: f.page,
       pageSize: f.pageSize,
       totals: { sales: (sums._sum.grandTotal ?? D(0)).toFixed(2), returns: (sums._sum.returnedTotal ?? D(0)).toFixed(2) },
-      items: rows.map((r) => ({ ...r, costTotal: undefined, createdByName: users.get(r.createdById) ?? null })),
+      items: rows.map((r) => ({ ...r, payments: netPayments(r.payments), costTotal: undefined, createdByName: users.get(r.createdById) ?? null })),
     };
   }
 

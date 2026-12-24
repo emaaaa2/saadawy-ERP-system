@@ -78,6 +78,18 @@ enum SalesChannel {
   SHIPPING
 }
 
+enum PurchaseVoucherStatus {
+  ACTIVE
+  USED
+  EXPIRED
+  CANCELLED
+}
+
+enum PurchaseVoucherSource {
+  RETURN // issued instead of money back on a return
+  MANUAL // issued by the shop (gift / compensation)
+}
+
 enum ReturnKind {
   FULL
   PARTIAL
@@ -340,13 +352,14 @@ model User {
   createdAt          DateTime     @default(now()) @db.Timestamptz(3)
   updatedAt          DateTime     @updatedAt @db.Timestamptz(3)
 
-  employee            Employee?        @relation(fields: [employeeId], references: [id])
+  employee            Employee?               @relation(fields: [employeeId], references: [id])
   roles               UserRole[]
   branches            UserBranch[]
   permissionOverrides UserPermission[]
   sessions            UserSession[]
   loginAttempts       LoginAttempt[]
   notifications       NotificationRecipient[]
+  cashBoxes           FinancialAccount[]      @relation("UserCashBox")
 
   @@map("users")
 }
@@ -543,21 +556,21 @@ model Product {
 // Every product has at least one variant. Products "without variants" have exactly one default variant,
 // so stock, barcodes, sales and costs always reference a variant — one code path for everything.
 model ProductVariant {
-  id        String       @id @default(uuid(7)) @db.Uuid
-  productId String       @db.Uuid
-  seq       Int // 0 = default variant, 1..99 = real variants
-  isDefault Boolean      @default(false)
-  nameAr    String? // e.g. "أحمر 05"
-  nameEn    String?
-  colorHex  String?      @db.VarChar(9)
-  salePrice Decimal?     @db.Decimal(14, 2) // null = use product price
-  avgCost   Decimal      @default(0) @db.Decimal(14, 4) // moving weighted average (D11)
-  imagePath String?
-  status    RecordStatus @default(ACTIVE)
+  id               String       @id @default(uuid(7)) @db.Uuid
+  productId        String       @db.Uuid
+  seq              Int // 0 = default variant, 1..99 = real variants
+  isDefault        Boolean      @default(false)
+  nameAr           String? // e.g. "أحمر 05"
+  nameEn           String?
+  colorHex         String?      @db.VarChar(9)
+  salePrice        Decimal?     @db.Decimal(14, 2) // null = use product price
+  avgCost          Decimal      @default(0) @db.Decimal(14, 4) // moving weighted average (D11)
+  imagePath        String?
+  status           RecordStatus @default(ACTIVE)
   // The matching colour row on the website (product_variants.id there); default variants match by SKU instead.
-  websiteVariantId String? @unique @db.Uuid
-  createdAt DateTime     @default(now()) @db.Timestamptz(3)
-  updatedAt DateTime     @updatedAt @db.Timestamptz(3)
+  websiteVariantId String?      @unique @db.Uuid
+  createdAt        DateTime     @default(now()) @db.Timestamptz(3)
+  updatedAt        DateTime     @updatedAt @db.Timestamptz(3)
 
   product        Product             @relation(fields: [productId], references: [id])
   attributes     VariantAttribute[]
@@ -806,6 +819,7 @@ model Customer {
   addresses     CustomerAddress[]
   salesInvoices SalesInvoice[]
   orders        ShippingOrder[]
+  vouchers      PurchaseVoucher[]
 
   @@index([name])
   @@map("customers")
@@ -977,6 +991,19 @@ model PurchaseReturn {
 
 // ─────────────────────────────── Sales ───────────────────────────────
 
+/// A QR code: `slug` is what is printed and never changes; `targetUrl` is where it leads.
+model QrLink {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  slug        String   @unique @db.VarChar(20)
+  name        String
+  targetUrl   String
+  createdById String   @db.Uuid
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @db.Timestamptz(3)
+
+  @@map("qr_links")
+}
+
 model PaymentMethod {
   id                 String            @id @default(uuid(7)) @db.Uuid
   kind               PaymentMethodKind
@@ -1021,7 +1048,11 @@ model SalesInvoice {
   changeDue            Decimal        @default(0) @db.Decimal(14, 2)
   // Exchange: value of returned goods applied to this invoice instead of money (store credit).
   creditTotal          Decimal        @default(0) @db.Decimal(14, 2)
+  // Purchase voucher used on this invoice (once only); voucherApplied = the part of it that paid this invoice.
+  voucherId            String?        @unique @db.Uuid
+  voucherApplied       Decimal        @default(0) @db.Decimal(14, 2)
   returnedTotal        Decimal        @default(0) @db.Decimal(14, 2)
+  editCount            Int            @default(0) // admin edits after posting (history in invoice_edits)
   heldLabel            String? // shown in the held-invoices list (customer / note)
   costTotal            Decimal        @default(0) @db.Decimal(14, 2) // COGS snapshot
   discountApprovedById String?        @db.Uuid
@@ -1033,15 +1064,17 @@ model SalesInvoice {
   createdAt            DateTime       @default(now()) @db.Timestamptz(3)
   printCount           Int            @default(0)
 
-  branch        Branch         @relation(fields: [branchId], references: [id])
-  device        Device?        @relation(fields: [deviceId], references: [id])
-  shift         Shift?         @relation(fields: [shiftId], references: [id])
-  salesperson   Employee?      @relation("Salesperson", fields: [salespersonId], references: [id])
-  customer      Customer?      @relation(fields: [customerId], references: [id])
-  shippingOrder ShippingOrder? @relation(fields: [shippingOrderId], references: [id])
+  branch        Branch           @relation(fields: [branchId], references: [id])
+  device        Device?          @relation(fields: [deviceId], references: [id])
+  shift         Shift?           @relation(fields: [shiftId], references: [id])
+  salesperson   Employee?        @relation("Salesperson", fields: [salespersonId], references: [id])
+  customer      Customer?        @relation(fields: [customerId], references: [id])
+  shippingOrder ShippingOrder?   @relation(fields: [shippingOrderId], references: [id])
   items         SalesItem[]
   payments      Payment[]
   returns       Return[]
+  edits         InvoiceEdit[]
+  voucher       PurchaseVoucher? @relation("VoucherUsedOn", fields: [voucherId], references: [id])
 
   @@index([branchId, postedAt])
   @@index([status, createdAt])
@@ -1050,6 +1083,24 @@ model SalesInvoice {
   @@index([customerPhone])
   @@index([shiftId])
   @@map("sales_invoices")
+}
+
+/// One admin edit of a posted invoice: the whole invoice before and after. Append-only.
+model InvoiceEdit {
+  id             String   @id @default(uuid(7)) @db.Uuid
+  invoiceId      String   @db.Uuid
+  editNo         Int
+  before         Json
+  after          Json
+  reason         String?
+  journalEntryId String?  @db.Uuid
+  createdById    String   @db.Uuid
+  createdAt      DateTime @default(now()) @db.Timestamptz(3)
+
+  invoice SalesInvoice @relation(fields: [invoiceId], references: [id])
+
+  @@unique([invoiceId, editNo])
+  @@map("invoice_edits")
 }
 
 model SalesItem {
@@ -1063,7 +1114,7 @@ model SalesItem {
   allocatedInvoiceDiscount Decimal @default(0) @db.Decimal(14, 2) // D14
   taxAmount                Decimal @default(0) @db.Decimal(14, 2)
   netTotal                 Decimal @db.Decimal(14, 2) // what the customer actually paid for this line
-  unitCost                 Decimal @db.Decimal(14, 4) // WAC at the moment of sale (never changes)
+  unitCost                 Decimal @db.Decimal(14, 4) // WAC at the moment of sale (an edit that adds pieces blends in their cost)
   returnedQty              Int     @default(0)
   // Snapshot so old invoices print correctly even if the product is renamed.
   nameSnapshot             String
@@ -1120,6 +1171,7 @@ model Return {
   refundAccountId   String?        @db.Uuid
   cashRefund        Decimal        @default(0) @db.Decimal(14, 2) // money given back
   exchangeCredit    Decimal        @default(0) @db.Decimal(14, 2) // value applied to the exchange invoice
+  voucherRefund     Decimal        @default(0) @db.Decimal(14, 2) // value given back as a purchase voucher
   journalEntryId    String?        @db.Uuid
   createdAt         DateTime       @default(now()) @db.Timestamptz(3)
 
@@ -1220,6 +1272,8 @@ model ShippingOrder {
   codAmount         Decimal          @default(0) @db.Decimal(14, 2)
   // Customer money received before delivery (payments − refunds); sits in 2400 until the order is delivered.
   depositApplied    Decimal          @default(0) @db.Decimal(14, 2) // part of prepaidAmount moved to revenue at delivery
+  voucherId         String?          @unique @db.Uuid
+  voucherApplied    Decimal          @default(0) @db.Decimal(14, 2) // part of prepaidAmount paid by a purchase voucher (never refunded as money)
   codDue            Decimal          @default(0) @db.Decimal(14, 2) // owed by the carrier after delivery (D13)
   costTotal         Decimal          @default(0) @db.Decimal(14, 2) // cost of goods handed to the carrier
   shippedAt         DateTime?        @db.Timestamptz(3)
@@ -1241,6 +1295,7 @@ model ShippingOrder {
   statusHistory   OrderStatusHistory[]
   payments        Payment[]
   invoice         SalesInvoice?
+  voucher         PurchaseVoucher?         @relation(fields: [voucherId], references: [id])
   settlementLines ShippingSettlementLine[]
 
   @@index([status, createdAt])
@@ -1353,6 +1408,7 @@ model FinancialAccount {
   allowNegative   Boolean              @default(false)
   status          RecordStatus         @default(ACTIVE)
   isDefault       Boolean              @default(false) // the branch's main cash box
+  userId          String?              @db.Uuid // the cashier whose box this is (one per user per branch)
   // Running balance, changed ONLY together with a financial_transactions row (row-locked);
   // CHECK constraint: cannot go below zero unless allowNegative.
   balance         Decimal              @default(0) @db.Decimal(14, 2)
@@ -1360,6 +1416,7 @@ model FinancialAccount {
 
   branch            Branch?                @relation(fields: [branchId], references: [id])
   ledgerAccount     LedgerAccount          @relation(fields: [ledgerAccountId], references: [id])
+  user              User?                  @relation("UserCashBox", fields: [userId], references: [id])
   transactions      FinancialTransaction[]
   supplierPayments  SupplierPayment[]
   payments          Payment[]
@@ -1369,6 +1426,7 @@ model FinancialAccount {
   shifts            Shift[]
   expenses          Expense[]
 
+  @@unique([userId, branchId])
   @@map("financial_accounts")
 }
 
@@ -1473,6 +1531,7 @@ model Shift {
   status            ShiftStatus @default(OPEN)
   expectedCash      Decimal?    @db.Decimal(14, 2)
   countedCash       Decimal?    @db.Decimal(14, 2)
+  methodCounts      Json? // closing count per non-cash payment method (wallet, InstaPay, card machines)
   difference        Decimal?    @db.Decimal(14, 2)
   closedById        String?     @db.Uuid
   closedAt          DateTime?   @db.Timestamptz(3)
@@ -1548,6 +1607,7 @@ model CashVoucher {
   amount         Decimal         @db.Decimal(14, 2)
   purpose        String          @db.VarChar(30) // TRANSFER | CAPITAL | OTHER_INCOME | OWNER_DRAWINGS
   description    String
+  personName     String? // who took / brought the money (deposits and withdrawals)
   journalEntryId String?         @db.Uuid
   branchId       String?         @db.Uuid
   createdById    String          @db.Uuid
@@ -1871,4 +1931,49 @@ model ApiClient {
   createdAt  DateTime  @default(now()) @db.Timestamptz(3)
 
   @@map("api_clients")
+}
+
+/**
+ * Purchase voucher (owner, 2026-12-23): a code the customer spends once, in the shop (and later on the website — the
+ * code format is shared). Value is a liability from issue until it is used, cancelled or expires; whatever is not
+ * spent when it is used is forfeited (owner's rule) and becomes other income.
+ */
+model PurchaseVoucher {
+  id              String                @id @default(uuid(7)) @db.Uuid
+  code            String                @unique @db.VarChar(20) // SV-XXXX-XXXX
+  status          PurchaseVoucherStatus @default(ACTIVE)
+  source          PurchaseVoucherSource
+  amount          Decimal               @db.Decimal(14, 2)
+  customerId      String?               @db.Uuid
+  customerName    String
+  customerPhone   String?               @db.VarChar(20)
+  issuedAt        DateTime              @default(now()) @db.Timestamptz(3)
+  expiresAt       DateTime              @db.Date // usable through this day (Cairo)
+  returnId        String?               @unique @db.Uuid
+  branchId        String?               @db.Uuid
+  createdById     String                @db.Uuid
+  issueJournalId  String?               @db.Uuid
+  notes           String?
+  usedAt          DateTime?             @db.Timestamptz(3)
+  usedAmount      Decimal?              @db.Decimal(14, 2)
+  forfeitedAmount Decimal?              @db.Decimal(14, 2)
+  closedAt        DateTime?             @db.Timestamptz(3) // used, cancelled or expired
+  closedById      String?               @db.Uuid
+  closeReason     String?
+  closeJournalId  String?               @db.Uuid
+  // What the website was last told (null = it has never seen this voucher): sending | active | held | release | closed
+  websiteState    String?               @db.VarChar(10)
+  websiteHeldAt   DateTime?             @db.Timestamptz(3)
+  websiteOrder    String?               @db.VarChar(60) // the website order that used it
+
+  customer    Customer?      @relation(fields: [customerId], references: [id])
+  usedOn      SalesInvoice?  @relation("VoucherUsedOn")
+  usedOnOrder ShippingOrder?
+
+  @@index([customerPhone, status])
+  @@index([customerId, status])
+  @@index([status, expiresAt])
+  @@index([issuedAt])
+  @@index([websiteState])
+  @@map("purchase_vouchers")
 }

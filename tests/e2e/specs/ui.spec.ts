@@ -36,7 +36,7 @@ test('when the server is unreachable the status shows it, and comes back by itse
 test('every main page opens without an error', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
-  for (const path of ['/', '/products', '/inventory', '/invoices', '/shifts', '/orders', '/customers', '/suppliers', '/purchases', '/cash', '/expenses', '/ledger', '/employees', '/payroll', '/reports', '/settings', '/notifications', '/sync', '/backups', '/users', '/roles', '/audit']) {
+  for (const path of ['/', '/products', '/inventory', '/invoices', '/shifts', '/orders', '/customers', '/suppliers', '/purchases', '/cash', '/expenses', '/ledger', '/employees', '/payroll', '/reports', '/settings', '/qr', '/notifications', '/sync', '/backups', '/users', '/roles', '/audit']) {
     const res = await page.goto(path);
     expect(res?.ok(), path).toBe(true);
     await expect(page.locator('h1').first(), path).toBeVisible();

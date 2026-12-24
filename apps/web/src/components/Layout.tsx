@@ -2,23 +2,9 @@ import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { useQuery } from '@tanstack/react-query';
 import {
   ChevronDown,
+  Bookmark,
+  ChartLine,
   KeyRound,
-  Barcode,
-  Boxes,
-  Landmark,
-  Wallet,
-  PackageCheck,
-  Contact,
-  BookOpen,
-  ShoppingCart,
-  FileText,
-  Clock,
-  Truck,
-  ReceiptText,
-  ClipboardCheck,
-  FolderTree,
-  LayoutDashboard,
-  Package,
   Languages,
   Menu,
   X,
@@ -27,18 +13,12 @@ import {
   MonitorSmartphone,
   PanelLeftClose,
   PanelLeftOpen,
-  ScrollText,
-  ShieldCheck,
   Sun,
-  Users,
-  IdCard,
-  CalendarCheck,
-  Banknote,
-  BarChart3,
-  Settings,
   Bell,
-  RefreshCw,
-  DatabaseBackup,
+  ClipboardPlus,
+  QrCode,
+  Calculator,
+  RotateCcw,
 } from 'lucide-react';
 import { Suspense, useEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -47,6 +27,7 @@ import { api, type HealthResponse } from '@/api';
 import { useAuth } from '@/auth/auth';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
+import { NAV_GROUPS, NAV_TOP, type NavLeaf } from './navTree';
 import { NotificationBell } from '@/notifications/NotificationsPages';
 import { usePrefs } from '@/prefs';
 
@@ -83,6 +64,8 @@ interface NavItem {
   permission?: string;
 }
 
+const NAV_OPEN_KEY = 'saadawy.nav.open.v2';
+
 export function Layout() {
   const { t, i18n } = useTranslation();
   const { me, can, logout } = useAuth();
@@ -112,66 +95,70 @@ export function Layout() {
     return () => window.removeEventListener('keydown', onKey);
   }, [prefs]);
 
-  const main: NavItem[] = [
-    { to: '/', label: t('nav.home'), icon: <LayoutDashboard /> },
-    { to: '/reports', label: t('nav.reports'), icon: <BarChart3 />, permission: 'reports.view' },
-  ].filter((i) => !i.permission || can(i.permission));
-  const sales: NavItem[] = [
-    { to: '/pos', label: t('nav.pos'), icon: <ShoppingCart />, permission: 'sales.invoice.create' },
-    { to: '/invoices', label: t('nav.invoices'), icon: <FileText />, permission: 'sales.invoice.view' },
-    { to: '/shifts', label: t('nav.shifts'), icon: <Clock />, permission: 'shifts.manage' },
-  ].filter((i) => !i.permission || can(i.permission));
-  const shipping: NavItem[] = [
-    { to: '/orders', label: t('nav.orders'), icon: <PackageCheck />, permission: 'shipping.manage' },
-    { to: '/customers', label: t('nav.customers'), icon: <Contact />, permission: 'customers.manage' },
-    { to: '/carriers', label: t('nav.carriers'), icon: <Truck />, permission: 'shipping.manage' },
-  ].filter((i) => !i.permission || can(i.permission));
-  const catalog: NavItem[] = [
-    { to: '/products', label: t('nav.products'), icon: <Package />, permission: 'products.view' },
-    { to: '/taxonomy', label: t('nav.taxonomy'), icon: <FolderTree />, permission: 'products.view' },
-    { to: '/barcodes', label: t('nav.barcodes'), icon: <Barcode />, permission: 'barcodes.print' },
-    { to: '/inventory', label: t('nav.inventory'), icon: <Boxes />, permission: 'inventory.view' },
-    { to: '/stocktakes', label: t('nav.stocktake'), icon: <ClipboardCheck />, permission: 'stocktake.count' },
-  ].filter((i) => !i.permission || can(i.permission));
-  const purchasing: NavItem[] = [
-    { to: '/suppliers', label: t('nav.suppliers'), icon: <Truck />, permission: 'purchases.manage' },
-    { to: '/purchases', label: t('nav.purchases'), icon: <ReceiptText />, permission: 'purchases.manage' },
-  ].filter((i) => !i.permission || can(i.permission));
-  const finance: NavItem[] = [
-    { to: '/cash', label: t('nav.cash'), icon: <Landmark />, permission: 'finance.accounts.manage' },
-    { to: '/expenses', label: t('nav.expenses'), icon: <Wallet />, permission: 'finance.expenses.create' },
-    { to: '/ledger', label: t('nav.ledger'), icon: <BookOpen />, permission: 'finance.ledger.view' },
-  ].filter((i) => !i.permission || can(i.permission));
-  const hr: NavItem[] = [
-    { to: '/employees', label: t('nav.employees'), icon: <IdCard />, permission: 'hr.employees.manage' },
-    { to: '/attendance', label: t('nav.attendance'), icon: <CalendarCheck />, permission: 'hr.employees.manage' },
-    { to: '/payroll', label: t('nav.payroll'), icon: <Banknote />, permission: 'hr.payroll.manage' },
-  ].filter((i) => !i.permission || can(i.permission));
-  const admin: NavItem[] = [
-    { to: '/users', label: t('nav.users'), icon: <Users />, permission: 'users.manage' },
-    { to: '/roles', label: t('nav.roles'), icon: <ShieldCheck />, permission: 'users.manage' },
-    { to: '/audit', label: t('nav.audit'), icon: <ScrollText />, permission: 'audit.view' },
-    { to: '/sync', label: t('nav.sync'), icon: <RefreshCw />, permission: 'sync.manage' },
-    { to: '/backups', label: t('nav.backups'), icon: <DatabaseBackup />, permission: 'backup.manage' },
-    { to: '/settings', label: t('nav.settings'), icon: <Settings />, permission: 'settings.manage' },
-  ].filter((i) => !i.permission || can(i.permission));
+  // Sidebar named and grouped as in the shop's old system (navTree.tsx); each link shows only with its permissions.
+  const lang = i18n.language === 'en' ? 'en' : 'ar';
+  const visible = (l: NavLeaf) => !l.perms || can(...l.perms);
+  const toItem = (l: NavLeaf): NavItem => ({ to: l.to, label: l[lang], icon: l.icon });
+  const main = NAV_TOP.filter(visible).map(toItem);
+  const groups = NAV_GROUPS.map((g) => ({
+    key: g.key,
+    label: g[lang],
+    icon: g.icon,
+    sections: g.sections.map((sec) => ({ label: sec[lang], items: sec.items.filter(visible).map(toItem) })).filter((sec) => sec.items.length),
+  }))
+    .map((g) => ({ ...g, items: g.sections.flatMap((sec) => sec.items) }))
+    .filter((g) => g.items.length);
+  // The page on screen = the longest link that matches the address (so "/products/new" is not also "/products").
+  const activeTo = [...main, ...groups.flatMap((g) => g.items)]
+    .map((i) => i.to)
+    .filter((to) => location.pathname === to || (to !== '/' && location.pathname.startsWith(`${to}/`)))
+    .sort((a, b) => b.length - a.length)[0];
+
+  // Sections open and close with an arrow, as in the old system. The section of the page on screen opens by itself;
+  // what the user opened or closed is remembered on this device.
+  const [openGroups, setOpenGroups] = useState<Set<string>>(() => {
+    try {
+      // First visit on this device: Sales and its entry pages open, where a cashier works.
+      return new Set(JSON.parse(localStorage.getItem(NAV_OPEN_KEY) ?? '["sales","sales.0"]') as string[]);
+    } catch {
+      return new Set();
+    }
+  });
+  const saveOpen = (next: Set<string>) => {
+    setOpenGroups(next);
+    localStorage.setItem(NAV_OPEN_KEY, JSON.stringify([...next]));
+  };
+  const toggleGroup = (key: string) => {
+    const next = new Set(openGroups);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    saveOpen(next);
+  };
+  // A sub-section ("مدخلات…" / "تقارير…") opens and closes on its own too; its key is "<group>.<index>".
+  const activeGroup = groups.find((g) => g.items.some((i) => i.to === activeTo))?.key;
+  const activeSection = groups.flatMap((g) => g.sections.map((sec, i) => ({ key: `${g.key}.${i}`, sec }))).find((x) => x.sec.label && x.sec.items.some((i) => i.to === activeTo))?.key;
+  useEffect(() => {
+    const need = [activeGroup, activeSection].filter((k): k is string => !!k && !openGroups.has(k));
+    if (need.length) saveOpen(new Set([...openGroups, ...need]));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only when the page changes section
+  }, [activeGroup, activeSection]);
 
   const renderItem = (item: NavItem) => (
     <NavLink
       key={item.to}
       to={item.to}
-      end={item.to === '/'}
       title={collapsed ? item.label : undefined}
-      className={({ isActive }) =>
+      aria-current={item.to === activeTo ? 'page' : undefined}
+      className={() =>
         cn(
           'flex items-center gap-3 rounded-md px-3 py-2 text-sm transition-colors [&_svg]:size-4 [&_svg]:shrink-0',
-          isActive ? 'bg-gold text-white dark:text-page' : 'text-beige/80 hover:bg-white/10 hover:text-beige',
+          item.to === activeTo ? 'bg-gold text-white dark:text-page' : 'text-beige/80 hover:bg-white/10 hover:text-beige',
           collapsed && 'justify-center px-0',
         )
       }
     >
       {item.icon}
-      {!collapsed && <span className="truncate">{item.label}</span>}
+      {!collapsed && <span className="min-w-0 leading-snug">{item.label}</span>}
     </NavLink>
   );
 
@@ -183,8 +170,8 @@ export function Layout() {
       <aside
         className={cn(
           'shrink-0 flex-col bg-[#2f3d35] text-beige transition-[width] duration-200 dark:bg-surface dark:border-e dark:border-stone-200',
-          drawer ? 'fixed inset-y-0 start-0 z-50 flex w-64 max-w-[85vw] shadow-xl' : 'hidden md:flex',
-          collapsed ? 'w-16' : 'md:w-60',
+          drawer ? 'fixed inset-y-0 start-0 z-50 flex w-72 max-w-[85vw] shadow-xl' : 'hidden md:flex',
+          collapsed ? 'w-16' : 'md:w-72',
         )}
       >
         {drawer && (
@@ -192,65 +179,87 @@ export function Layout() {
             <X />
           </button>
         )}
-        {/* Brand: same logo files as the Saadawy Store website (beige on the dark sidebar). */}
-        <div className={cn('flex items-center justify-center border-b border-white/10', collapsed ? 'h-14 px-0' : 'h-24 px-4')}>
+        {/* Brand: same logo files as the Saadawy Store website (beige on the dark sidebar). Clicking it goes home. */}
+        <NavLink
+          to="/"
+          title={t('nav.home')}
+          aria-label={t('nav.home')}
+          className={cn('flex items-center justify-center border-b border-white/10 hover:bg-white/5', collapsed ? 'h-14 px-0' : 'h-24 px-4')}
+        >
           {collapsed ? (
-            <img src="/brand/logo-icon-beige.svg" alt={t('appName')} className="size-9" />
+            <img src="/brand/logo-icon-beige.svg" alt="" className="size-9" />
           ) : (
-            <img src="/brand/logo-trimmed-beige.svg" alt={t('appName')} className="h-16 w-auto" />
+            <img src="/brand/logo-trimmed-beige.svg" alt="" className="h-16 w-auto" />
           )}
-        </div>
+        </NavLink>
         <nav className="flex flex-1 flex-col gap-1 overflow-y-auto p-2">
           {main.map(renderItem)}
-          {sales.length > 0 && (
-            <>
-              {!collapsed && <p className="mt-4 px-3 pb-1 text-[11px] font-medium uppercase tracking-wider text-beige/50">{t('nav.sales')}</p>}
-              {collapsed && <div className="my-2 border-t border-white/10" />}
-              {sales.map(renderItem)}
-            </>
-          )}
-          {shipping.length > 0 && (
-            <>
-              {!collapsed && <p className="mt-4 px-3 pb-1 text-[11px] font-medium uppercase tracking-wider text-beige/50">{t('nav.shipping')}</p>}
-              {collapsed && <div className="my-2 border-t border-white/10" />}
-              {shipping.map(renderItem)}
-            </>
-          )}
-          {catalog.length > 0 && (
-            <>
-              {!collapsed && <p className="mt-4 px-3 pb-1 text-[11px] font-medium uppercase tracking-wider text-beige/50">{t('nav.catalog')}</p>}
-              {collapsed && <div className="my-2 border-t border-white/10" />}
-              {catalog.map(renderItem)}
-            </>
-          )}
-          {purchasing.length > 0 && (
-            <>
-              {!collapsed && <p className="mt-4 px-3 pb-1 text-[11px] font-medium uppercase tracking-wider text-beige/50">{t('nav.purchasing')}</p>}
-              {collapsed && <div className="my-2 border-t border-white/10" />}
-              {purchasing.map(renderItem)}
-            </>
-          )}
-          {finance.length > 0 && (
-            <>
-              {!collapsed && <p className="mt-4 px-3 pb-1 text-[11px] font-medium uppercase tracking-wider text-beige/50">{t('nav.finance')}</p>}
-              {collapsed && <div className="my-2 border-t border-white/10" />}
-              {finance.map(renderItem)}
-            </>
-          )}
-          {hr.length > 0 && (
-            <>
-              {!collapsed && <p className="mt-4 px-3 pb-1 text-[11px] font-medium uppercase tracking-wider text-beige/50">{t('nav.hr')}</p>}
-              {collapsed && <div className="my-2 border-t border-white/10" />}
-              {hr.map(renderItem)}
-            </>
-          )}
-          {admin.length > 0 && (
-            <>
-              {!collapsed && <p className="mt-4 px-3 pb-1 text-[11px] font-medium uppercase tracking-wider text-beige/50">{t('nav.administration')}</p>}
-              {collapsed && <div className="my-2 border-t border-white/10" />}
-              {admin.map(renderItem)}
-            </>
-          )}
+          {groups.map((g) => {
+            const hasActive = g.items.some((i) => i.to === activeTo);
+            // Icons-only sidebar: one icon per section; it widens the sidebar with that section open.
+            if (collapsed)
+              return (
+                <button
+                  key={g.key}
+                  type="button"
+                  title={g.label}
+                  aria-label={g.label}
+                  onClick={() => {
+                    if (!openGroups.has(g.key)) toggleGroup(g.key);
+                    prefs.toggleSidebar();
+                  }}
+                  className={cn('flex justify-center rounded-md py-2 transition-colors hover:bg-white/10 [&_svg]:size-4', hasActive ? 'bg-gold text-white dark:text-page' : 'text-beige/80')}
+                >
+                  {g.icon}
+                </button>
+              );
+            const isOpen = openGroups.has(g.key);
+            return (
+              <div key={g.key} className="mt-1">
+                <button
+                  type="button"
+                  aria-expanded={isOpen}
+                  onClick={() => toggleGroup(g.key)}
+                  className={cn(
+                    'flex w-full items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors hover:bg-white/10 [&_svg]:size-4 [&_svg]:shrink-0',
+                    hasActive && !isOpen ? 'text-gold' : 'text-beige',
+                  )}
+                >
+                  {g.icon}
+                  <span className="flex-1 truncate text-start">{g.label}</span>
+                  <ChevronDown className={cn('transition-transform', !isOpen && (i18n.dir() === 'rtl' ? 'rotate-90' : '-rotate-90'))} />
+                </button>
+                {isOpen && (
+                  <div className="mt-1 flex flex-col gap-1 border-s border-white/10 ms-5 ps-1">
+                    {g.sections.map((sec, i) => {
+                      if (!sec.label) return <div key={i} className="flex flex-col gap-1">{sec.items.map(renderItem)}</div>;
+                      const key = `${g.key}.${i}`;
+                      const secOpen = openGroups.has(key);
+                      const secActive = sec.items.some((x) => x.to === activeTo);
+                      return (
+                        <div key={key} className="flex flex-col gap-1">
+                          <button
+                            type="button"
+                            aria-expanded={secOpen}
+                            onClick={() => toggleGroup(key)}
+                            className={cn(
+                              'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-[13px] transition-colors hover:bg-white/10 [&_svg]:size-3.5 [&_svg]:shrink-0',
+                              secActive && !secOpen ? 'text-gold' : 'text-beige/90',
+                            )}
+                          >
+                            {i === 0 ? <Bookmark /> : <ChartLine />}
+                            <span className="flex-1 text-start leading-snug">{sec.label}</span>
+                            <ChevronDown className={cn('transition-transform', !secOpen && (i18n.dir() === 'rtl' ? 'rotate-90' : '-rotate-90'))} />
+                          </button>
+                          {secOpen && <div className="flex flex-col gap-1 border-s border-white/10 ms-3 ps-1">{sec.items.map(renderItem)}</div>}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </nav>
         <button
           onClick={prefs.toggleSidebar}
@@ -314,6 +323,7 @@ export function Layout() {
             </DropdownMenu.Root>
           </div>
         </header>
+        <QuickBar />
         <main className="min-w-0 flex-1 overflow-y-auto p-3 sm:p-4 md:p-6">
           <Suspense fallback={<div className="grid h-40 place-items-center text-sm text-stone-500">{t('common.loading')}</div>}>
             <Outlet />
@@ -321,6 +331,42 @@ export function Layout() {
         </main>
       </div>
     </div>
+  );
+}
+
+/**
+ * Always-visible shortcuts under the header, as in the shop's old system: new item, print barcodes, POS invoice,
+ * sales returns. It stays put while the page scrolls; each button shows only with its permission.
+ */
+function QuickBar() {
+  const { t } = useTranslation();
+  const { can } = useAuth();
+  const items = [
+    { to: '/products/new', label: t('nav.quickNewProduct'), icon: <ClipboardPlus />, permission: 'products.create' as const },
+    { to: '/barcodes', label: t('nav.quickBarcodes'), icon: <QrCode />, permission: 'barcodes.print' as const },
+    { to: '/pos', label: t('nav.quickPos'), icon: <Calculator />, permission: 'sales.invoice.create' as const },
+    { to: '/returns', label: t('nav.quickReturns'), icon: <RotateCcw />, permission: 'sales.invoice.view' as const },
+  ].filter((i) => can(i.permission));
+  if (!items.length) return null;
+  return (
+    <nav aria-label={t('nav.quickBar')} className="flex shrink-0 gap-1 overflow-x-auto border-b border-stone-200 bg-surface px-2 py-1 print:hidden sm:px-4">
+      {items.map((i) => (
+        <NavLink
+          key={i.to}
+          to={i.to}
+          end
+          className={({ isActive }) =>
+            cn(
+              'flex min-w-20 shrink-0 flex-col items-center justify-center gap-0.5 rounded-md px-2 py-1 text-xs font-medium text-ink hover:bg-tint/50 [&_svg]:size-5',
+              isActive && 'bg-tint text-olive dark:text-gold',
+            )
+          }
+        >
+          {i.icon}
+          <span className="whitespace-nowrap">{i.label}</span>
+        </NavLink>
+      ))}
+    </nav>
   );
 }
 

@@ -6,12 +6,13 @@ import { AuditContext, AuditService } from '../audit/audit.service';
 import { assertBranchAccess } from '../auth/auth.guard';
 import { AuthUser } from '../auth/auth.types';
 import { AppError } from '../common/errors';
-import { branchDocument, nextSequence } from '../common/sequences';
+import { branchDocument, nextInvoiceNumber, nextSequence } from '../common/sequences';
 import { conflict, notFound } from '../common/validation';
 import { ledgerCodeOf, moveMoney, ONLINE_METHOD_EN } from '../finance/cash';
-import { ACCOUNTS, postJournal } from '../finance/ledger';
+import { ACCOUNTS, cairoDate, postJournal } from '../finance/ledger';
 import { applyMovement, defaultLocation, insufficientStock } from '../inventory/inventory.engine';
 import { SalesService } from '../pos/sales.service';
+import { VouchersService } from '../pos/vouchers.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
 
@@ -122,6 +123,7 @@ export class OrdersService {
     private readonly audit: AuditService,
     private readonly sales: SalesService,
     private readonly notifications: NotificationsService,
+    private readonly vouchers: VouchersService,
   ) {}
 
   /** One alert per order: a rejection and the later return update the same row. */
@@ -192,6 +194,22 @@ export class OrdersService {
     }
     if (!accountId) throw conflict('METHOD_NO_ACCOUNT', `طريقة الدفع ${m.nameAr} غير مربوطة بحساب`);
     return { method: m, accountId };
+  }
+
+  /** Money (not voucher value) still held for this order in 2400: the only part that can be paid back. */
+  private moneyHeld(o: { prepaidAmount: Prisma.Decimal; depositApplied: Prisma.Decimal; voucherApplied: Prisma.Decimal }) {
+    return o.depositApplied.isZero() ? o.prepaidAmount.minus(o.voucherApplied) : o.prepaidAmount.minus(o.depositApplied);
+  }
+
+  /** The order died before the customer got it: a purchase voucher that paid part of it goes back to the customer. */
+  private async releaseVoucher(tx: Tx, ctx: AuditContext, id: string, userId: string) {
+    const o = await tx.shippingOrder.findUniqueOrThrow({ where: { id } });
+    if (!o.voucherId) return;
+    await this.vouchers.releaseFromOrderInTx(tx, ctx, o, userId);
+    const prepaid = o.prepaidAmount.minus(o.voucherApplied);
+    const collectionStatus = this.collectionAfterDeposit(prepaid, o.grandTotal, false);
+    await tx.shippingOrder.update({ where: { id }, data: { voucherId: null, voucherApplied: D(0), prepaidAmount: prepaid, codAmount: o.grandTotal.minus(prepaid), collectionStatus } });
+    await this.history(tx, id, o.status, o.status, userId, `القسيمة رجعت فعالة للعميل (${o.voucherApplied.toFixed(2)})`, collectionStatus);
   }
 
   private collectionAfterDeposit(prepaid: Prisma.Decimal, grand: Prisma.Decimal, hadMoney: boolean) {
@@ -433,7 +451,30 @@ export class OrdersService {
 
       const itemsRevenue = sum(delivered.map((l) => l.net.toString()));
       const revenue = itemsRevenue.plus(o.shippingFee.toString());
-      const prepaid = toMoney(o.prepaidAmount.toString());
+      // The voucher covered more than what was delivered: the difference comes back as a new voucher, like a return.
+      const over = o.prepaidAmount.minus(revenue.toFixed(2));
+      const backAsVoucher = over.greaterThan(0) ? Prisma.Decimal.min(over, o.voucherApplied) : ZERO;
+      const voucherApplied = o.voucherApplied.minus(backAsVoucher);
+      let newVoucher: string | null = null;
+      if (backAsVoucher.greaterThan(0)) {
+        const used = await tx.purchaseVoucher.findUniqueOrThrow({ where: { id: o.voucherId! } });
+        const [today, last] = [cairoDate(), used.expiresAt].map((d) => d.toISOString().slice(0, 10)) as [string, string];
+        const v = await this.vouchers.issueInTx(tx, ctx, { source: 'RETURN', amount: backAsVoucher, customer: { name: o.customerName, phone: o.phone }, expiresAt: last > today ? last : today, branchId: o.branchId, userId: user.id, notes: `باقي ${used.code} بعد تسليم جزء من ${o.number}` });
+        newVoucher = v.code;
+        await postJournal(tx, {
+          branchId: o.branchId,
+          refType: 'SHIPPING_ORDER',
+          refId: id,
+          memo: `قسيمة ${v.code} بقيمة اللي ما اتسلمش من ${o.number}`,
+          createdById: user.id,
+          lines: [
+            { account: ACCOUNTS.CUSTOMER_DEPOSITS, debit: backAsVoucher, customerId: o.customerId ?? undefined },
+            { account: ACCOUNTS.PURCHASE_VOUCHERS, credit: backAsVoucher },
+          ],
+        });
+      }
+      const prepaidD = o.prepaidAmount.minus(backAsVoucher);
+      const prepaid = toMoney(prepaidD.toString());
       if (prepaid.greaterThan(revenue)) {
         throw conflict('PREPAID_EXCEEDS', `العميل دفع مقدمًا ${prepaid.toFixed(2)} وقيمة المسلَّم ${revenue.toFixed(2)} فقط؛ رد الفرق أولًا`, { refundable: prepaid.minus(revenue).toFixed(2) });
       }
@@ -441,7 +482,7 @@ export class OrdersService {
       const cost = sum(delivered.map((l) => l.cost.toString()));
 
       const invoiceId = crypto.randomUUID();
-      const number = (await branchDocument(tx, 'INV', o.branch.code)).formatted;
+      const number = (await nextInvoiceNumber(tx)).formatted;
       const journalEntryId = await postJournal(tx, {
         branchId: o.branchId,
         refType: 'SALES_INVOICE',
@@ -476,7 +517,9 @@ export class OrdersService {
           invoiceDiscountTotal: D(sum(delivered.map((l) => l.alloc.toString())).toFixed(2)),
           shippingFee: o.shippingFee,
           grandTotal: D(revenue.toFixed(2)),
-          paidTotal: D(prepaid.toFixed(2)),
+          paidTotal: prepaidD.minus(voucherApplied),
+          voucherId: o.voucherId,
+          voucherApplied,
           costTotal: D(cost.toFixed(2)),
           notes: `أوردر شحن ${o.number}`,
           postedAt: new Date(),
@@ -500,17 +543,17 @@ export class OrdersService {
       const collectionStatus = codDue.greaterThan(0) ? 'PENDING_WITH_CARRIER' : 'PAID';
       await tx.shippingOrder.update({
         where: { id },
-        data: { status: 'DELIVERED', collectionStatus, codDue: D(codDue.toFixed(2)), depositApplied: o.prepaidAmount, deliveredAt: new Date(), version: { increment: 1 } },
+        data: { status: 'DELIVERED', collectionStatus, codDue: D(codDue.toFixed(2)), prepaidAmount: prepaidD, voucherApplied, depositApplied: prepaidD, deliveredAt: new Date(), version: { increment: 1 } },
       });
       const partial = lines.some((l) => l.dq < l.item.quantity);
-      await this.history(tx, id, o.status, 'DELIVERED', user.id, input.note ?? (partial ? 'تسليم جزئي' : null), collectionStatus);
+      await this.history(tx, id, o.status, 'DELIVERED', user.id, [input.note ?? (partial ? 'تسليم جزئي' : null), newVoucher ? `قسيمة جديدة للعميل ${newVoucher} بـ ${backAsVoucher.toFixed(2)}` : null].filter(Boolean).join(' — ') || null, collectionStatus);
       await this.audit.record(tx, ctx, {
         action: 'order.deliver',
         entityType: 'ShippingOrder',
         entityId: id,
         after: { number: o.number, invoice: number, revenue: revenue.toFixed(2), codDue: codDue.toFixed(2), partial, journalEntryId },
       });
-      return { ok: true, invoiceId, invoiceNumber: number };
+      return { ok: true, invoiceId, invoiceNumber: number, voucherCode: newVoucher };
     });
   }
 
@@ -520,6 +563,7 @@ export class OrdersService {
       if (!WITH_CARRIER.includes(o.status)) throw stateError(o.status, 'تسجيل رفض الاستلام');
       await tx.shippingOrder.update({ where: { id }, data: { status: 'REJECTED', version: { increment: 1 } } });
       await this.history(tx, id, o.status, 'REJECTED', user.id, note);
+      await this.releaseVoucher(tx, ctx, id, user.id);
       await this.failed(tx, o, 'REJECTED');
       await this.audit.record(tx, ctx, { action: 'order.reject', entityType: 'ShippingOrder', entityId: id, after: { number: o.number, note } });
       return { ok: true };
@@ -568,6 +612,7 @@ export class OrdersService {
       const to: OrderStatus = anyDelivered ? 'RETURNED_PARTIAL' : 'RETURNED_FULL';
       await tx.shippingOrder.update({ where: { id }, data: { status: to, version: { increment: 1 } } });
       await this.history(tx, id, o.status, to, user.id, note);
+      if (!anyDelivered) await this.releaseVoucher(tx, ctx, id, user.id);
       await this.failed(tx, o, to);
       await this.audit.record(tx, ctx, { action: 'order.return_received', entityType: 'ShippingOrder', entityId: id, after: { number: o.number, items: pending.map((p) => ({ itemId: p.item.id, qty: p.qty })), cost: cost.toFixed(2) } });
       return { ok: true, status: to };
@@ -578,10 +623,12 @@ export class OrdersService {
     return this.prisma.$transaction(async (tx) => {
       const o = await this.lock(tx, user, id);
       if (!BEFORE_SHIPPING.includes(o.status) && o.status !== 'CONFLICT') throw stateError(o.status, 'إلغاء الأوردر بعد الشحن (سجّل رفض الاستلام ثم المرتجع)');
-      if (o.prepaidAmount.greaterThan(0)) throw conflict('DEPOSIT_NOT_REFUNDED', `العميل دفع مقدمًا ${o.prepaidAmount.toFixed(2)}؛ رد المبلغ أولًا ثم ألغِ الأوردر`);
+      const money = this.moneyHeld(o);
+      if (money.greaterThan(0)) throw conflict('DEPOSIT_NOT_REFUNDED', `العميل دفع مقدمًا ${money.toFixed(2)}؛ رد المبلغ أولًا ثم ألغِ الأوردر`);
       const released = await this.releaseReservations(tx, id, 'RELEASED');
       await tx.shippingOrder.update({ where: { id }, data: { status: 'CANCELLED', cancelReason: reason, version: { increment: 1 } } });
       await this.history(tx, id, o.status, 'CANCELLED', user.id, reason);
+      await this.releaseVoucher(tx, ctx, id, user.id);
       await this.audit.record(tx, ctx, { action: 'order.cancel', entityType: 'ShippingOrder', entityId: id, after: { number: o.number, reason, releasedReservations: released.length } });
       return { ok: true };
     });
@@ -610,6 +657,7 @@ export class OrdersService {
       shippingFee: string;
       websiteTotal: string;
       notes: string | null;
+      voucher?: { code: string; amount: string } | null;
     },
   ) {
     const phone = normalizeEgyptPhone(input.phone);
@@ -636,7 +684,10 @@ export class OrdersService {
       );
       const fee = toMoney(input.shippingFee);
       const grand = calc.grandTotal.plus(fee);
-      const mismatch = !grand.equals(toMoney(input.websiteTotal));
+      // What the customer still pays on the website is after the voucher.
+      const voucherPart = toMoney(input.voucher?.amount ?? '0');
+      const toPay = grand.minus(voucherPart);
+      const mismatch = !toPay.equals(toMoney(input.websiteTotal));
       const number = (await branchDocument(tx, 'ORD', location.branch.code)).formatted;
       const order = await tx.shippingOrder.create({
         data: {
@@ -655,7 +706,7 @@ export class OrdersService {
           grandTotal: D(grand.toFixed(2)),
           codAmount: D(grand.toFixed(2)),
           customerNotes: input.notes,
-          internalNotes: mismatch ? `إجمالي الموقع ${toMoney(input.websiteTotal).toFixed(2)} يختلف عن المحسوب ${grand.toFixed(2)}` : null,
+          internalNotes: mismatch ? `إجمالي الموقع ${toMoney(input.websiteTotal).toFixed(2)} يختلف عن المحسوب ${toPay.toFixed(2)}` : null,
           createdById: actor.id,
           items: {
             create: input.lines.map((l, n) => ({
@@ -673,7 +724,22 @@ export class OrdersService {
       });
       await this.history(tx, order.id, null, 'NEW', actor.id, `من الموقع ${input.externalOrderId}`, 'UNPAID');
 
-      if (input.paidOnline && grand.greaterThan(0)) {
+      let voucherProblem: string | null = null;
+      let prepaid = ZERO;
+      if (input.voucher) {
+        const amount = Prisma.Decimal.min(input.voucher.amount, grand.toFixed(2));
+        const r = await this.vouchers.useForOrderInTx(tx, actor.ctx, input.voucher.code, amount, { id: order.id, number: order.number, externalOrderId: input.externalOrderId, branchId: order.branchId, customerId: customer.id, userId: actor.id });
+        if (r.reason !== undefined) voucherProblem = `${r.reason} — العميل خصم بيها ${amount.toFixed(2)} على الموقع`;
+        else {
+          prepaid = r.applied;
+          const collectionStatus = this.collectionAfterDeposit(prepaid, order.grandTotal, true);
+          await tx.shippingOrder.update({ where: { id: order.id }, data: { voucherId: r.voucherId, voucherApplied: r.applied, prepaidAmount: prepaid, codAmount: order.grandTotal.minus(prepaid), collectionStatus } });
+          await this.history(tx, order.id, 'NEW', 'NEW', actor.id, `قسيمة ${input.voucher.code} دفعت ${r.applied.toFixed(2)}`, collectionStatus);
+        }
+      }
+
+      const paid = order.grandTotal.minus(prepaid);
+      if (input.paidOnline && paid.greaterThan(0)) {
         const method = await tx.paymentMethod.findFirst({ where: { kind: 'OTHER', nameEn: ONLINE_METHOD_EN } });
         if (!method?.financialAccountId) throw conflict('METHOD_NO_ACCOUNT', 'طريقة الدفع أونلاين (Paymob) غير موجودة');
         const accountId = method.financialAccountId;
@@ -684,21 +750,22 @@ export class OrdersService {
           memo: `مدفوع أونلاين ${order.number} (${input.externalOrderId})`,
           createdById: actor.id,
           lines: [
-            { account: await ledgerCodeOf(tx, accountId), debit: grand },
-            { account: ACCOUNTS.CUSTOMER_DEPOSITS, credit: grand, customerId: customer.id },
+            { account: await ledgerCodeOf(tx, accountId), debit: paid },
+            { account: ACCOUNTS.CUSTOMER_DEPOSITS, credit: paid, customerId: customer.id },
           ],
         });
-        await tx.payment.create({ data: { orderId: order.id, methodId: method.id, financialAccountId: accountId, amount: grand, reference: input.externalOrderId, createdById: actor.id } });
-        await moveMoney(tx, { accountId, amount: grand, type: 'SALE_RECEIPT', refType: 'SHIPPING_ORDER', refId: order.id, journalEntryId, description: `مدفوع أونلاين ${order.number}`, userId: actor.id });
-        await tx.shippingOrder.update({ where: { id: order.id }, data: { prepaidAmount: grand, codAmount: D(0), collectionStatus: 'PAID' } });
-        await this.history(tx, order.id, 'NEW', 'NEW', actor.id, `مدفوع أونلاين ${grand.toFixed(2)} — ${method.nameAr}`, 'PAID');
+        await tx.payment.create({ data: { orderId: order.id, methodId: method.id, financialAccountId: accountId, amount: paid, reference: input.externalOrderId, createdById: actor.id } });
+        await moveMoney(tx, { accountId, amount: paid, type: 'SALE_RECEIPT', refType: 'SHIPPING_ORDER', refId: order.id, journalEntryId, description: `مدفوع أونلاين ${order.number}`, userId: actor.id });
+        await tx.shippingOrder.update({ where: { id: order.id }, data: { prepaidAmount: order.grandTotal, codAmount: D(0), collectionStatus: 'PAID' } });
+        await this.history(tx, order.id, 'NEW', 'NEW', actor.id, `مدفوع أونلاين ${paid.toFixed(2)} — ${method.nameAr}`, 'PAID');
       }
 
       // Reserve now; if the shop got there first, keep the order as CONFLICT instead of overselling.
-      let conflictReason: string | null = null;
+      // A voucher that turns out not to be good: a person decides before anything is packed.
+      let conflictReason: string | null = voucherProblem;
       await tx.$executeRaw`SAVEPOINT reserve_website_order`;
       try {
-        for (const item of order.items) await this.reserve(tx, order.id, location.id, item);
+        if (!conflictReason) for (const item of order.items) await this.reserve(tx, order.id, location.id, item);
         await tx.$executeRaw`RELEASE SAVEPOINT reserve_website_order`;
       } catch (e) {
         if (!(e instanceof AppError) || !['INSUFFICIENT_STOCK'].includes(e.code)) throw e;
@@ -755,7 +822,7 @@ export class OrdersService {
   async refund(user: AuthUser, ctx: AuditContext, id: string, input: z.infer<typeof orderPaymentSchema>) {
     return this.prisma.$transaction(async (tx) => {
       const o = await this.lock(tx, user, id);
-      const held = o.prepaidAmount.minus(o.depositApplied);
+      const held = this.moneyHeld(o);
       const amount = D(input.amount);
       if (amount.greaterThan(held)) throw conflict('OVER_REFUND', `المبلغ المتاح للرد ${held.toFixed(2)} فقط`, { refundable: held.toFixed(2) });
       const { method, accountId } = await this.methodAccount(tx, input.methodId, o.branchId);
@@ -829,6 +896,7 @@ export class OrdersService {
         invoice: { select: { id: true, number: true, returnedTotal: true, items: { select: { quantity: true, returnedQty: true } } } },
         shippingCompany: { select: { id: true, name: true } },
         customer: { select: { id: true, code: true, name: true } },
+        voucher: { select: { code: true, amount: true } },
         settlementLines: { include: { settlement: { select: { id: true, number: true, settlementDate: true } } } },
       },
     });
@@ -841,7 +909,7 @@ export class OrdersService {
       createdByName: o.createdById ? (names.get(o.createdById) ?? null) : null,
       statusHistory: o.statusHistory.map((h) => ({ ...h, userName: h.userId ? (names.get(h.userId) ?? null) : null })),
       payments: o.payments.map((p) => ({ ...p, userName: names.get(p.createdById) ?? null })),
-      refundable: o.prepaidAmount.minus(o.depositApplied).toFixed(2),
+      refundable: this.moneyHeld(o).toFixed(2),
       // After delivery the customer returns against the sales invoice (returns screen); the order shows the result.
       invoice: o.invoice
         ? { id: o.invoice.id, number: o.invoice.number, returnedTotal: o.invoice.returnedTotal.toFixed(2), returnable: o.invoice.items.some((i) => i.returnedQty < i.quantity) }

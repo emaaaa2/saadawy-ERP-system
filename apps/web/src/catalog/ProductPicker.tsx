@@ -1,5 +1,5 @@
-import { useQuery } from '@tanstack/react-query';
-import { ScanBarcode } from 'lucide-react';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { ChevronDown, ScanBarcode } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api, ApiError } from '@/api';
@@ -18,8 +18,10 @@ export interface Picked {
  * typing shows matching products by name or code to choose from.
  *
  * mode "code": barcode or item number only, no list (the till's scan field: Enter adds the item at once).
- * mode "name": name search only, with a list; arrows move, Enter takes the highlighted item.
+ * mode "name": a dropdown of items, as in the shop's old system: clicking the field opens the whole list (by item
+ *   number, more as you scroll), typing narrows it by name; arrows move, Enter takes the highlighted item.
  */
+const DROPDOWN_PAGE = 50;
 export function ProductPicker({
   onPick,
   autoFocus,
@@ -52,9 +54,24 @@ export function ProductPicker({
   const results = useQuery({
     queryKey: ['product-search', debounced],
     queryFn: ({ signal }) => api.get<Page<Product>>(`/products?q=${encodeURIComponent(debounced)}&pageSize=8&status=ACTIVE`, signal),
-    enabled: mode !== 'code' && debounced.length >= 2,
+    enabled: mode === 'all' && debounced.length >= 2,
   });
-  const options = (results.data?.items ?? []).flatMap((p) => p.variants.filter((v) => v.status === 'ACTIVE').map((v) => ({ product: p, variant: v })));
+  // The dropdown (name mode): every active item, paged as the list scrolls; narrowed by what is typed.
+  const dropdown = useInfiniteQuery({
+    queryKey: ['product-dropdown', debounced],
+    queryFn: ({ signal, pageParam }) =>
+      api.get<Page<Product>>(`/products?${debounced ? `q=${encodeURIComponent(debounced)}&` : ''}sort=code&pageSize=${DROPDOWN_PAGE}&page=${pageParam}&status=ACTIVE`, signal),
+    initialPageParam: 1,
+    getNextPageParam: (last) => (last.page * last.pageSize < last.total ? last.page + 1 : undefined),
+    enabled: mode === 'name' && open,
+  });
+  const products = mode === 'name' ? (dropdown.data?.pages.flatMap((pg) => pg.items) ?? []) : (results.data?.items ?? []);
+  const options = products.flatMap((p) => p.variants.filter((v) => v.status === 'ACTIVE').map((v) => ({ product: p, variant: v })));
+  const listRef = useRef<HTMLDivElement>(null);
+  // Keep the highlighted row in view when moving with the arrows.
+  useEffect(() => {
+    listRef.current?.querySelector<HTMLElement>(`[data-i="${active}"]`)?.scrollIntoView({ block: 'nearest' });
+  }, [active]);
   useEffect(() => setActive(0), [debounced]);
 
   const pick = (p: Picked) => {
@@ -66,14 +83,31 @@ export function ProductPicker({
     inputRef.current?.focus();
   };
 
+  // Enter pressed while the list still shows results for older text (typed fast, before the search caught up):
+  // search for what is in the box now and take its first item once it arrives.
+  const [pendingEnter, setPendingEnter] = useState(false);
+  const listReady = dropdown.isSuccess && !dropdown.isFetching;
+  useEffect(() => {
+    if (!pendingEnter || !listReady || debounced !== q.trim()) return;
+    setPendingEnter(false);
+    if (options[0]) pick(options[0]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs when the awaited results arrive
+  }, [pendingEnter, listReady, debounced]);
+
   const onEnter = async () => {
     const value = q.trim();
-    if (!value) return;
     if (mode === 'name') {
-      const chosen = debounced === value ? options[active] : undefined;
-      if (chosen) pick(chosen);
+      if (debounced === value && open && listReady) {
+        const chosen = options[active];
+        if (chosen) pick(chosen);
+      } else if (value) {
+        setOpen(true);
+        setDebounced(value);
+        setPendingEnter(true);
+      }
       return;
     }
+    if (!value) return;
     // Take the code and empty the field at once: a fast scanner may already be typing the next code, and a lookup
     // that answers later must never wipe it (or cut it in half).
     const list = debounced === value ? (results.data?.items ?? []) : [];
@@ -128,13 +162,18 @@ export function ProductPicker({
           ref={inputRef}
           id={inputId}
           autoFocus={autoFocus}
-          className={large ? "h-12 ps-10 text-lg" : "ps-9"}
+          className={`${large ? 'h-12 ps-10 text-lg' : 'ps-9'} ${mode === 'name' ? 'pe-9' : ''}`}
+          role={mode === 'name' ? 'combobox' : undefined}
+          aria-expanded={mode === 'name' ? open : undefined}
+          onClick={() => mode === 'name' && setOpen(true)}
+          onFocus={() => mode === 'name' && setOpen(true)}
           placeholder={placeholder ?? t('catalog.scanOrSearch')}
           value={q}
           onChange={(e) => {
             setQ(e.target.value);
             setOpen(true);
             setError(null);
+            setPendingEnter(false);
           }}
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
@@ -142,6 +181,11 @@ export function ProductPicker({
               void onEnter();
             }
             if (e.key === 'Escape') setOpen(false);
+            if (mode === 'name' && e.key === 'ArrowDown' && !open) {
+              e.preventDefault();
+              setOpen(true);
+              return;
+            }
             if (mode !== 'code' && (e.key === 'ArrowDown' || e.key === 'ArrowUp') && options.length) {
               e.preventDefault();
               setOpen(true);
@@ -150,13 +194,42 @@ export function ProductPicker({
           }}
           onBlur={() => setTimeout(() => setOpen(false), 150)}
         />
+        {mode === 'name' && (
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label={t('catalog.showList')}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              setOpen((o) => !o);
+              inputRef.current?.focus();
+            }}
+            className="absolute end-2 top-1/2 -translate-y-1/2 rounded p-1 text-stone-500 hover:bg-tint/50"
+          >
+            <ChevronDown className={`size-4 transition-transform ${open ? 'rotate-180' : ''}`} />
+          </button>
+        )}
       </div>
       {error && <p className="mt-1 text-xs text-red-700">{error}</p>}
-      {mode !== 'code' && open && debounced.length >= 2 && options.length > 0 && (
-        <div className="absolute z-30 mt-1 max-h-80 w-full overflow-y-auto rounded-lg border border-stone-200 bg-surface p-1 shadow-lg">
+      {mode === 'name' && open && dropdown.isSuccess && options.length === 0 && (
+        <div className="absolute z-30 mt-1 w-full rounded-lg border border-stone-200 bg-surface p-3 text-center text-sm text-stone-500 shadow-lg">{t('common.none')}</div>
+      )}
+      {mode !== 'code' && open && (mode === 'name' || debounced.length >= 2) && options.length > 0 && (
+        <div
+          ref={listRef}
+          role="listbox"
+          className="absolute z-30 mt-1 max-h-96 w-full overflow-y-auto rounded-lg border border-stone-200 bg-surface p-1 shadow-lg"
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            if (mode === 'name' && dropdown.hasNextPage && !dropdown.isFetchingNextPage && el.scrollTop + el.clientHeight > el.scrollHeight - 200) void dropdown.fetchNextPage();
+          }}
+        >
           {options.map(({ product: p, variant: v }, i) => (
                 <button
                   key={v.id}
+                  data-i={i}
+                  role="option"
+                  aria-selected={i === active}
                   type="button"
                   onMouseDown={(e) => e.preventDefault()}
                   onMouseEnter={() => setActive(i)}
@@ -173,6 +246,7 @@ export function ProductPicker({
                   </span>
                 </button>
           ))}
+          {mode === 'name' && dropdown.isFetchingNextPage && <p className="p-2 text-center text-xs text-stone-500">{t('common.loading')}</p>}
         </div>
       )}
     </div>

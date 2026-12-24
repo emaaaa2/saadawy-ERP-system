@@ -25,6 +25,8 @@
     "test": "npm run test --workspaces --if-present",
     "test:db": "vitest run --config tests/db/vitest.config.ts",
     "db:reset-dev": "node scripts/reset-dev-db.mjs",
+    "reset-password": "node apps/api/dist/system/cli.js reset-password",
+    "remove-password": "node apps/api/dist/system/cli.js remove-password",
     "website:pull": "node scripts/website-pull.mjs",
     "import:website": "npm run build -w @saadawy/api && node apps/api/dist/system/import-website.js",
     "import:old-system": "npm run build -w @saadawy/api && node apps/api/dist/system/import-old-system.js",

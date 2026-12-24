@@ -496,8 +496,14 @@ function PrintingTab({ values }: { values: Values }) {
               <Input value={p.value.returnPolicy} maxLength={300} onChange={(e) => set({ returnPolicy: e.target.value })} />
             </Field>
           </div>
+          <div className="sm:col-span-2">
+            <Field label={t('settings.qrCaption')} hint={t(p.value.qrLinkId ? 'settings.qrCaptionHint' : 'settings.qrNone')}>
+              <Input value={p.value.qrCaption} maxLength={100} onChange={(e) => set({ qrCaption: e.target.value })} />
+            </Field>
+          </div>
         </fieldset>
       </Section>
+      <LinkCard title={t('qr.title')} text={t('qr.subtitle')} to="/qr" label={t('qr.open')} show={can('settings.manage')} />
       <LinkCard title={t('settings.labels')} text={t('settings.labelsHint')} to="/barcodes" label={t('settings.openLabels')} show={can('barcodes.print')} />
     </>
   );

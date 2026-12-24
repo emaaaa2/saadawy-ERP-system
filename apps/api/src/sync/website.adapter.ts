@@ -30,6 +30,9 @@ export interface WebsiteOrder {
   discount: number;
   shipping_fee: number;
   coupon_code: string | null;
+  /** Purchase voucher that paid part of the order: `total` is what is left to pay after it. */
+  voucher_code?: string | null;
+  voucher_amount?: number | null;
   status: string;
   created_at: string;
 }
@@ -41,6 +44,18 @@ export interface StockPush {
   stock: number;
 }
 
+/** One row of the website's `purchase_vouchers` table: the copy both sides check, so a voucher is used once anywhere. */
+export type SiteVoucherStatus = 'active' | 'held' | 'used' | 'cancelled' | 'expired';
+export interface SiteVoucher {
+  code: string;
+  amount: number;
+  expires_on: string; // YYYY-MM-DD, usable through this day (Cairo)
+  status: SiteVoucherStatus;
+  used_in?: 'shop' | 'website' | null;
+  order_number?: string | null;
+  invoice_number?: string | null;
+}
+
 export interface WebsiteAdapter {
   readonly name: string;
   ping(): Promise<void>;
@@ -49,6 +64,13 @@ export interface WebsiteAdapter {
   /** Orders the shop still has to handle (paid card orders and cash-on-delivery), created since `since`. */
   fetchOrders(since: Date): Promise<WebsiteOrder[]>;
   setOrderStatus(orderNumber: string, status: 'pending' | 'confirmed' | 'delivered' | 'cancelled'): Promise<void>;
+  /** Throws when the website's voucher table is not there yet. */
+  checkVouchers(): Promise<void>;
+  getVoucher(code: string): Promise<SiteVoucher | null>;
+  /** Adds a voucher the website has not seen. A code already there is left exactly as it is; false then. */
+  addVoucher(v: SiteVoucher): Promise<boolean>;
+  /** Changes a voucher only if it is still in one of `from` (and used by `order`, if given): one winner, always. */
+  moveVoucher(code: string, from: SiteVoucherStatus[], to: Partial<SiteVoucher> & { status: SiteVoucherStatus }, order?: string): Promise<boolean>;
 }
 
 export class SupabaseAdapter implements WebsiteAdapter {
@@ -107,6 +129,25 @@ export class SupabaseAdapter implements WebsiteAdapter {
     const rows = await this.call<unknown[]>('PATCH', `orders?order_number=eq.${encodeURIComponent(orderNumber)}`, { status }, 'return=representation');
     if (!rows?.length) throw new Error(`الأوردر ${orderNumber} غير موجود على الموقع`);
   }
+
+  async checkVouchers() {
+    await this.call('GET', 'purchase_vouchers?select=code&limit=1');
+  }
+
+  async getVoucher(code: string) {
+    return (await this.call<SiteVoucher[]>('GET', `purchase_vouchers?code=eq.${encodeURIComponent(code)}&select=*`))[0] ?? null;
+  }
+
+  async addVoucher(v: SiteVoucher) {
+    const rows = await this.call<unknown[]>('POST', 'purchase_vouchers?on_conflict=code', v, 'return=representation,resolution=ignore-duplicates');
+    return !!rows?.length;
+  }
+
+  async moveVoucher(code: string, from: SiteVoucherStatus[], to: Partial<SiteVoucher> & { status: SiteVoucherStatus }, order?: string) {
+    const q = `purchase_vouchers?code=eq.${encodeURIComponent(code)}&status=in.(${from.join(',')})${order ? `&order_number=eq.${encodeURIComponent(order)}` : ''}`;
+    const rows = await this.call<unknown[]>('PATCH', q, { ...to, updated_at: new Date().toISOString() }, 'return=representation');
+    return !!rows?.length;
+  }
 }
 
 /** In-memory website for tests and demos: can be switched off to simulate a lost connection. */
@@ -122,6 +163,7 @@ export class FakeWebsite implements WebsiteAdapter {
   prices = new Map<string, number>();
   orders: WebsiteOrder[] = [];
   statuses = new Map<string, string>();
+  vouchers = new Map<string, SiteVoucher>();
   calls = 0;
 
   private guard() {
@@ -158,5 +200,27 @@ export class FakeWebsite implements WebsiteAdapter {
   async setOrderStatus(n: string, s: string) {
     this.guard();
     this.statuses.set(n, s);
+    // Like the real website (a trigger on its orders): a cancelled order gives its voucher back.
+    if (s === 'cancelled') for (const v of this.vouchers.values()) if (v.status === 'used' && v.order_number === n) Object.assign(v, { status: 'active', used_in: null, order_number: null });
+  }
+  async checkVouchers() {
+    this.guard();
+  }
+  async getVoucher(code: string) {
+    this.guard();
+    return this.vouchers.get(code) ?? null;
+  }
+  async addVoucher(v: SiteVoucher) {
+    this.guard();
+    if (this.vouchers.has(v.code)) return false;
+    this.vouchers.set(v.code, { ...v });
+    return true;
+  }
+  async moveVoucher(code: string, from: SiteVoucherStatus[], to: Partial<SiteVoucher> & { status: SiteVoucherStatus }, order?: string) {
+    this.guard();
+    const v = this.vouchers.get(code);
+    if (!v || !from.includes(v.status) || (order && v.order_number !== order)) return false;
+    Object.assign(v, to);
+    return true;
   }
 }

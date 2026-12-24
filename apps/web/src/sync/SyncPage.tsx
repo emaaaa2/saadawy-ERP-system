@@ -18,6 +18,7 @@ interface Switches {
   pushPrices: boolean;
   pullOrders: boolean;
   pushOrderStatus: boolean;
+  vouchers: boolean;
 }
 interface Status {
   configured: boolean;
@@ -171,10 +172,13 @@ export function SyncPage() {
               </CardHeader>
               <CardContent>
                 <fieldset disabled={!can('settings.manage') || save.isPending} className="grid gap-2 sm:grid-cols-2">
-                  {(['enabled', 'pushStock', 'pushPrices', 'pullOrders', 'pushOrderStatus'] as const).map((k) => (
+                  {(['enabled', 'pushStock', 'pushPrices', 'pullOrders', 'pushOrderStatus', 'vouchers'] as const).map((k) => (
                     <label key={k} className={`flex items-center gap-2 text-sm ${k === 'enabled' ? 'font-semibold sm:col-span-2' : ''}`}>
-                      <Checkbox checked={s.switches[k]} disabled={k !== 'enabled' && !s.switches.enabled} onChange={(e) => save.mutate({ ...s.switches, [k]: e.target.checked })} />
-                      {t(`sync.${k}`)}
+                      <Checkbox checked={s.switches[k]} disabled={k === 'vouchers' && !s.switches.pullOrders} onChange={(e) => save.mutate({ ...s.switches, [k]: e.target.checked, ...(k === 'pullOrders' && !e.target.checked ? { vouchers: false } : {}) })} />
+                      <span>
+                        {t(`sync.${k}`)}
+                        {k === 'vouchers' && <span className="block text-xs font-normal text-stone-500">{t('sync.vouchersHint')}</span>}
+                      </span>
                     </label>
                   ))}
                 </fieldset>

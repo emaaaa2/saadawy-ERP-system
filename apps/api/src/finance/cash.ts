@@ -57,7 +57,6 @@ export async function ensurePaymentMethods(db: Db) {
     { kind: 'CASH', ar: 'نقدي', en: 'Cash', active: true },
     { kind: 'E_WALLET', ar: 'محفظة إلكترونية', en: 'E-wallet', account: { type: 'E_WALLET', name: 'حساب المحفظة الإلكترونية' }, active: true },
     { kind: 'INSTAPAY', ar: 'InstaPay', en: 'InstaPay', account: { type: 'INSTAPAY', name: 'حساب InstaPay' }, active: true },
-    { kind: 'CARD', ar: 'فيزا / بطاقة', en: 'Visa / card', account: { type: 'CARD_CLEARING', name: 'حساب مدفوعات البطاقات' }, active: true },
     { kind: 'COD', ar: 'الدفع عند الاستلام', en: 'Cash on delivery', active: false },
   ];
   if (!(await db.paymentMethod.findFirst({ where: { kind: 'OTHER', nameEn: ONLINE_METHOD_EN } }))) {
@@ -67,6 +66,7 @@ export async function ensurePaymentMethods(db: Db) {
     // Not offered at the till: only website orders use it.
     await db.paymentMethod.create({ data: { kind: 'OTHER', nameAr: 'أونلاين (Paymob)', nameEn: ONLINE_METHOD_EN, financialAccountId: acc.id, isActive: false, sortOrder: 90 } });
   }
+  await ensureCardMachines(db);
   for (const [i, d] of defs.entries()) {
     if (await db.paymentMethod.findFirst({ where: { kind: d.kind } })) continue;
     let accountId: string | null = null;
@@ -79,6 +79,32 @@ export async function ensurePaymentMethods(db: Db) {
     await db.paymentMethod.create({
       data: { kind: d.kind, nameAr: d.ar, nameEn: d.en, financialAccountId: accountId, usesDeviceCashBox: d.kind === 'CASH', isActive: d.active, sortOrder: i },
     });
+  }
+}
+
+/**
+ * The shop has two card machines, Fawry and Paymob; the cashier picks the one the card went through and each has its
+ * own account, so each machine's settlement can be matched. The old single "Visa / card" method (and its account)
+ * becomes the Fawry machine, keeping its history.
+ */
+export const CARD_MACHINES = [
+  { en: 'Fawry machine', ar: 'ماكينة فوري', account: 'حساب ماكينة فوري', sortOrder: 3 },
+  { en: 'Paymob machine', ar: 'ماكينة باي موب', account: 'حساب ماكينة باي موب', sortOrder: 4 },
+] as const;
+
+async function ensureCardMachines(db: Db) {
+  const old = await db.paymentMethod.findFirst({ where: { kind: 'CARD', nameEn: 'Visa / card' } });
+  if (old) {
+    const fawry = CARD_MACHINES[0];
+    await db.paymentMethod.update({ where: { id: old.id }, data: { nameAr: fawry.ar, nameEn: fawry.en, sortOrder: fawry.sortOrder } });
+    if (old.financialAccountId) await db.financialAccount.update({ where: { id: old.financialAccountId }, data: { name: fawry.account } });
+  }
+  for (const m of CARD_MACHINES) {
+    if (await db.paymentMethod.findFirst({ where: { kind: 'CARD', nameEn: m.en } })) continue;
+    const acc =
+      (await db.financialAccount.findFirst({ where: { type: 'CARD_CLEARING', name: m.account } })) ??
+      (await createFinancialAccount(db, { branchId: null, name: m.account, type: 'CARD_CLEARING' }));
+    await db.paymentMethod.create({ data: { kind: 'CARD', nameAr: m.ar, nameEn: m.en, financialAccountId: acc.id, usesDeviceCashBox: false, isActive: true, sortOrder: m.sortOrder } });
   }
 }
 

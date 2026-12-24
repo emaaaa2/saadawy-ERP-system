@@ -21,8 +21,15 @@ test('a cashier only sees what the role allows, and the server refuses the rest'
   await expect(cashier.getByLabel('كلمة المرور الحالية')).toHaveCount(0);
 
   const nav = cashier.locator('nav, aside').first();
-  await expect(nav.getByRole('link', { name: 'نقطة البيع' })).toBeVisible();
-  for (const hidden of ['الإعدادات', 'المستخدمون', 'سجل العمليات', 'النسخ الاحتياطي', 'المرتبات']) await expect(nav.getByRole('link', { name: hidden })).toHaveCount(0);
+  await expect(nav.getByRole('link', { name: 'إضافة فاتورة POS' })).toBeVisible();
+  for (const hidden of ['إعدادات السيستم', 'إضافة مستخدم', 'سجل العمليات', 'نسخة إحتياطية', 'المرتبات']) await expect(nav.getByRole('link', { name: hidden })).toHaveCount(0);
+  // Whole sidebar sections with no page the cashier may open are not shown (links inside a closed section are not
+  // on the page either, so this is what proves they are hidden).
+  for (const section of ['الإعدادات العامة', 'إدارة الموظفين', 'الخزنة والحسابات']) await expect(nav.getByRole('button', { name: section })).toHaveCount(0);
+  // "إدارة المستخدمين" holds the cashier's own shift closing (as in the old system), and nothing else for a cashier.
+  await nav.getByRole('button', { name: 'إدارة المستخدمين' }).click();
+  await expect(nav.getByRole('link', { name: 'تقفيل شيفت المستخدم' })).toBeVisible();
+  for (const hidden of ['إضافة مستخدم', 'مجموعات وصلاحيات', 'سجل العمليات']) await expect(nav.getByRole('link', { name: hidden })).toHaveCount(0);
   // Typing the address does not open the page…
   await cashier.goto('/settings');
   await expect(cashier.getByText('الإعدادات', { exact: true })).toHaveCount(0);

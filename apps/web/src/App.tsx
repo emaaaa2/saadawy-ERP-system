@@ -55,6 +55,7 @@ const OrderFormPage = page(orders, 'OrderFormPage');
 const OrderDetailPage = page(orders, 'OrderDetailPage');
 const LedgerPage = page(() => import('./finance/LedgerPage'), 'LedgerPage');
 const TreasuryPage = page(() => import('./finance/TreasuryPage'), 'TreasuryPage');
+const DrawingsPage = page(() => import('./finance/DrawingsPage'), 'DrawingsPage');
 const purchases = () => import('./purchasing/PurchasesPages');
 const PurchasesPage = page(purchases, 'PurchasesPage');
 const PurchaseFormPage = page(purchases, 'PurchaseFormPage');
@@ -65,6 +66,9 @@ const SupplierDetailPage = page(suppliers, 'SupplierDetailPage');
 const invoices = () => import('./pos/InvoicesPages');
 const InvoicesPage = page(invoices, 'InvoicesPage');
 const InvoiceDetailPage = page(invoices, 'InvoiceDetailPage');
+const ReturnsPage = page(() => import('./pos/ReturnsPage'), 'ReturnsPage');
+const VouchersPage = page(() => import('./pos/VouchersPage'), 'VouchersPage');
+const QrPage = page(() => import('./settings/QrPage'), 'QrPage');
 const ShiftsPage = page(() => import('./pos/ShiftsPage'), 'ShiftsPage');
 
 // The till comes first so a cashier never waits on it.
@@ -119,6 +123,8 @@ function Gate() {
         <Route path="pos" element={<RequirePermission permission="sales.invoice.create"><PosPage /></RequirePermission>} />
         <Route path="invoices" element={<RequirePermission permission="sales.invoice.view"><InvoicesPage /></RequirePermission>} />
         <Route path="invoices/:id" element={<RequirePermission permission="sales.invoice.view"><InvoiceDetailPage /></RequirePermission>} />
+        <Route path="returns" element={<RequirePermission permission="sales.invoice.view"><ReturnsPage /></RequirePermission>} />
+        <Route path="vouchers" element={<RequirePermission permission="sales.invoice.view"><VouchersPage /></RequirePermission>} />
         <Route path="shifts" element={<RequirePermission permission="shifts.manage"><ShiftsPage /></RequirePermission>} />
         <Route path="suppliers" element={<RequirePermission permission="purchases.manage"><SuppliersPage /></RequirePermission>} />
         <Route path="suppliers/:id" element={<RequirePermission permission="purchases.manage"><SupplierDetailPage /></RequirePermission>} />
@@ -127,6 +133,7 @@ function Gate() {
         <Route path="purchases/:id" element={<RequirePermission permission="purchases.manage"><PurchaseDetailPage /></RequirePermission>} />
         <Route path="purchases/:id/edit" element={<RequirePermission permission="purchases.manage"><PurchaseFormPage /></RequirePermission>} />
         <Route path="cash" element={<RequirePermission permission="finance.accounts.manage"><TreasuryPage /></RequirePermission>} />
+        <Route path="drawings" element={<RequirePermission permission="finance.accounts.manage"><DrawingsPage /></RequirePermission>} />
         <Route path="expenses" element={<RequirePermission permission="finance.expenses.create"><ExpensesPage /></RequirePermission>} />
         <Route path="ledger" element={<RequirePermission permission="finance.ledger.view"><LedgerPage /></RequirePermission>} />
         <Route path="customers" element={<RequirePermission permission="customers.manage"><CustomersPage /></RequirePermission>} />
@@ -143,6 +150,7 @@ function Gate() {
         <Route path="payroll" element={<RequirePermission permission="hr.payroll.manage"><PayrollPage /></RequirePermission>} />
         <Route path="payroll/runs/:id" element={<RequirePermission permission="hr.payroll.manage"><PayrollRunPage /></RequirePermission>} />
         <Route path="settings" element={<RequirePermission permission="settings.manage"><SettingsPage /></RequirePermission>} />
+        <Route path="qr" element={<RequirePermission permission="settings.manage"><QrPage /></RequirePermission>} />
         <Route path="notifications" element={<NotificationsPage />} />
         <Route path="sync" element={<RequirePermission permission="sync.manage"><SyncPage /></RequirePermission>} />
         <Route path="backups" element={<RequirePermission permission="backup.manage"><BackupPage /></RequirePermission>} />

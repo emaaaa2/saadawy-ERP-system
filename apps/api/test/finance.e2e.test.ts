@@ -49,7 +49,8 @@ describe('treasury & accounting', () => {
     it('lists the main cash box and the payment accounts; creates a bank account with its own ledger account', async () => {
       const list = (await owner.get('/treasury/accounts')).body as { id: string; type: string; isDefault: boolean; ledgerCode: string }[];
       acc.main = list.find((a) => a.type === 'CASH_BOX' && a.isDefault)!.id;
-      expect(list.map((a) => a.type).sort()).toEqual(['CARD_CLEARING', 'CASH_BOX', 'E_WALLET', 'INSTAPAY']);
+      expect(list.map((a) => a.type).sort()).toEqual(['CARD_CLEARING', 'CARD_CLEARING', 'CARD_CLEARING', 'CASH_BOX', 'E_WALLET', 'INSTAPAY']);
+      expect(list.filter((a) => a.type === 'CARD_CLEARING').map((a) => (a as unknown as { name: string }).name).sort()).toEqual(['حساب Paymob (مدفوعات الموقع)', 'حساب ماكينة باي موب', 'حساب ماكينة فوري']);
       const bank = await owner.post('/treasury/accounts', { name: 'البنك الأهلي', type: 'BANK' });
       expect(bank.status, JSON.stringify(bank.body)).toBe(201);
       acc.bank = bank.body.id;
@@ -107,6 +108,47 @@ describe('treasury & accounting', () => {
       const vouchers = await owner.get('/treasury/vouchers');
       expect(vouchers.body.total).toBe(4);
       expect(vouchers.body.items.find((v: { type: string }) => v.type === 'TRANSFER').toName).toBe('البنك الأهلي');
+    });
+
+    it('deposits and withdrawals on the e-wallet record who took the money, and the list filters by box type', async () => {
+      const wallet = ((await owner.get('/treasury/accounts')).body as { id: string; type: string }[]).find((a) => a.type === 'E_WALLET')!.id;
+      const dep = await owner.post('/treasury/vouchers', { type: 'DEPOSIT', purpose: 'CAPITAL', toAccountId: wallet, amount: '800', description: 'شحن المحفظة', personName: 'أ. أحمد' });
+      expect(dep.status, JSON.stringify(dep.body)).toBe(201);
+      const wd = await owner.post('/treasury/vouchers', { type: 'WITHDRAWAL', purpose: 'OWNER_DRAWINGS', fromAccountId: wallet, amount: '300', description: 'سحب من المحفظة', personName: 'أ. أحمد' });
+      expect(wd.status, JSON.stringify(wd.body)).toBe(201);
+      expect(await balanceOf(wallet)).toBe('500.00');
+      const list = await owner.get('/treasury/vouchers?type=DEPOSIT,WITHDRAWAL&accountType=E_WALLET');
+      expect(list.body.total).toBe(2);
+      expect(list.body.items.map((v: { personName: string }) => v.personName)).toEqual(['أ. أحمد', 'أ. أحمد']);
+      expect(list.body.items[0].fromType).toBe('E_WALLET');
+      expect(list.body.totals).toMatchObject({ deposits: '800.00', withdrawals: '300.00' });
+      const cash = await owner.get('/treasury/vouchers?type=DEPOSIT,WITHDRAWAL&accountType=CASH_BOX');
+      expect(cash.body.total).toBe(3);
+      expect((await owner.get('/treasury/vouchers?from=2000-01-01&to=2000-01-02')).body.total).toBe(0);
+      await expectBooksReconcile();
+    });
+
+    it('one vault page: every box with its figures for the days, all movements filterable by box, type and movement kind', async () => {
+      const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Cairo' });
+      const all = await owner.get('/treasury/overview');
+      expect(all.status, JSON.stringify(all.body)).toBe(200);
+      expect(all.body.from).toBe(today);
+      const wallet = (all.body.accounts as { id: string; type: string; opening: string; inflow: string; outflow: string; closing: string; balance: string }[]).find((a) => a.type === 'E_WALLET')!;
+      // Everything happened today: nothing before, 800 in, 300 out, ends where the live balance is.
+      expect(wallet).toMatchObject({ opening: '0.00', inflow: '800.00', outflow: '300.00', closing: '500.00', balance: '500.00' });
+      for (const a of all.body.accounts) expect(Number(a.closing)).toBeCloseTo(Number(a.balance), 2);
+      // Movements of one box, and of one kind.
+      const w = await owner.get(`/treasury/overview?accountId=${wallet.id}`);
+      expect(w.body.total).toBe(2);
+      expect(w.body.totals).toMatchObject({ inflow: '800.00', outflow: '300.00', net: '500.00' });
+      expect(w.body.items.every((i: { accountName: string }) => i.accountName === w.body.items[0].accountName)).toBe(true);
+      const deps = await owner.get('/treasury/overview?accountType=E_WALLET&txnType=DEPOSIT');
+      expect(deps.body.items.map((i: { type: string }) => i.type)).toEqual(['DEPOSIT']);
+      // A day with nothing: balances carried as opening = closing, no movements.
+      const old = await owner.get('/treasury/overview?from=2000-01-01&to=2000-01-01');
+      expect(old.body.total).toBe(0);
+      expect(old.body.accounts.every((a: { inflow: string; outflow: string }) => a.inflow === '0.00' && a.outflow === '0.00')).toBe(true);
+      expect((await owner.get('/treasury/overview?from=2026-13-40')).status).toBe(422);
     });
 
     it('cannot deactivate an account that still holds money; vouchers are immutable', async () => {

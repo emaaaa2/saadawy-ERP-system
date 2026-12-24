@@ -16,8 +16,11 @@ export const PERMISSIONS = {
   'sales.discount.apply': { module: 'sales', ar: 'تطبيق الخصومات', en: 'Apply discounts' },
   'sales.discount.override': { module: 'sales', ar: 'تجاوز الحد الأقصى للخصم', en: 'Exceed max discount' },
   'sales.invoice.view': { module: 'sales', ar: 'عرض الفواتير', en: 'View invoices' },
+  // Admins only (owner's rule): not part of any other default role; it can be given to a role from the roles page.
+  'sales.invoice.edit': { module: 'sales', ar: 'تعديل الفواتير بعد إصدارها', en: 'Edit issued invoices' },
   'sales.invoice.cancel': { module: 'sales', ar: 'إلغاء الفواتير', en: 'Cancel invoices' },
   'sales.return.create': { module: 'sales', ar: 'تنفيذ المرتجعات', en: 'Process returns' },
+  'sales.voucher.manage': { module: 'sales', ar: 'إصدار وإلغاء قسائم الشراء', en: 'Issue & cancel purchase vouchers' },
   'shifts.manage': { module: 'sales', ar: 'فتح وإغلاق الورديات', en: 'Open/close shifts' },
   'shifts.approve': { module: 'sales', ar: 'اعتماد إغلاق الورديات', en: 'Approve shift closing' },
   // Inventory
@@ -70,7 +73,7 @@ export const DEFAULT_ROLES: Record<
     ar: 'مدير الفرع',
     en: 'Branch Manager',
     permissions: [
-      ...byPrefix('products.', 'barcodes.', 'sales.', 'shifts.', 'inventory.', 'stocktake.', 'customers.', 'shipping.'),
+      ...byPrefix('products.', 'barcodes.', 'sales.', 'shifts.', 'inventory.', 'stocktake.', 'customers.', 'shipping.').filter((k) => k !== 'sales.invoice.edit'),
       'finance.expenses.create',
       'reports.view',
       'reports.view_profit',

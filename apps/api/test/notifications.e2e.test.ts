@@ -3,7 +3,7 @@ import { INestApplication } from '@nestjs/common';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { NotificationsService } from '../src/notifications/notifications.service';
 import { PrismaService } from '../src/prisma/prisma.service';
-import { Client, createTestApp, resetDatabase, setupOwner } from './app';
+import { backdateInvoice, Client, createTestApp, resetDatabase, setupOwner } from './app';
 
 /**
  * Phase 15 — settings & notifications. Definition of done: no duplicate alerts.
@@ -270,7 +270,7 @@ describe('settings & notifications', () => {
     await owner.put('/settings/pos.rules', { value: { autoPrintReceipt: true, returnWindowDays: 14 } });
     const s = await sell({ lines: [{ variantId: v.cream, quantity: 1 }], payments: [{ methodId: m.CASH, amount: '150' }] });
     expect(s.status, JSON.stringify(s.body)).toBe(201);
-    await prisma.salesInvoice.update({ where: { id: s.body.id }, data: { postedAt: new Date(Date.now() - 20 * 86_400_000) } });
+    await backdateInvoice(prisma, s.body.id, 20);
     const body = { invoiceId: s.body.id, lines: [{ salesItemId: s.body.items[0].id, quantity: 1 }], reason: 'متأخر' };
     const denied = await owner.post('/returns', body).set('X-Device-Id', deviceId).set('Idempotency-Key', randomUUID());
     expect(denied.status).toBe(403);
