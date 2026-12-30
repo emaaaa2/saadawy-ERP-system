@@ -405,6 +405,43 @@ describe('catalog & inventory', () => {
       await viewer.login('viewer', 'Final5678pass');
       expect((await viewer.get('/products-io/export')).status).toBe(403);
     });
+
+    it('takes its own export back without errors or changes, and applies edits to existing products', async () => {
+      const send = (step: string, file: Buffer, name: string) => owner.agent.post(`/api/v1/products-io/${step}`).set('X-CSRF-Token', owner.csrf).attach('file', file, name);
+      const tricky = await prisma.product.findFirstOrThrow({ where: { nameAr: 'ماسكرا' } });
+      await prisma.product.update({ where: { id: tricky.id }, data: { nameAr: '-ماسكرا, "سوداء"' } });
+      const xlsx = (await owner.get('/products-io/export?format=xlsx').buffer(true).parse((res, cb) => {
+        const parts: Buffer[] = [];
+        res.on('data', (d: Buffer) => parts.push(d));
+        res.on('end', () => cb(null, Buffer.concat(parts)));
+      })).body as Buffer;
+      const csv = Buffer.from((await owner.get('/products-io/export?format=csv')).text, 'utf8');
+      for (const [file, name] of [[xlsx, 'p.xlsx'], [csv, 'p.csv']] as const) {
+        const pre = await send('preview', file, name);
+        expect(pre.body.issues, name).toEqual([]);
+        expect(pre.body.summary, name).toMatchObject({ products: 0, updated: 0, ignored: 0 });
+      }
+
+      const wb = new ExcelJS.Workbook();
+      await wb.xlsx.load(xlsx as unknown as ArrayBuffer);
+      const ws = wb.worksheets[0]!;
+      const col = (h: string) => (ws.getRow(1).values as string[]).indexOf(h);
+      ws.eachRow((r) => {
+        if (r.getCell(col('كود الصنف')).value !== tricky.code) return;
+        r.getCell(col('سعر البيع')).value = 175.5;
+        r.getCell(col('الرصيد')).value = 999;
+      });
+      const edited = Buffer.from(await wb.xlsx.writeBuffer());
+      expect((await send('preview', edited, 'p.xlsx')).body.summary).toMatchObject({ updated: 1, ignored: 1 });
+      const done = await send('commit', edited, 'p.xlsx');
+      expect(done.status, JSON.stringify(done.body)).toBe(200);
+      expect(done.body).toMatchObject({ created: 0, updated: 1 });
+      const after = (await owner.get(`/products/${tricky.id}`)).body;
+      expect(Number(after.salePrice)).toBe(175.5);
+      expect(after.nameAr).toBe('-ماسكرا, "سوداء"');
+      expect(after.onHand).toBe(4); // stock never comes from a file
+      await expectLedgerMatchesStock();
+    });
   });
 
   describe('images', () => {

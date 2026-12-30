@@ -312,7 +312,7 @@ export function InvoiceDetailPage() {
         )}
       </div>
       {settings.data && <ReceiptPrintArea invoice={inv} settings={settings.data} reprint={inv.printCount > 0} />}
-      {dialog === 'return' && canReturn && <ReturnDialog invoice={inv} onClose={() => setDialog(null)} onDone={refresh} />}
+      {dialog === 'return' && canReturn && <ReturnDialog invoice={inv} preselect={search.get('variant')} onClose={() => setDialog(null)} onDone={refresh} />}
       {dialog === 'cancel' && <CancelDialog invoice={inv} onClose={() => setDialog(null)} onDone={refresh} />}
     </div>
   );
@@ -391,15 +391,19 @@ function useApproval() {
 }
 
 /** Refund-method choice meaning "give a purchase voucher instead of money". */
-const VOUCHER = '__voucher__';
+export const VOUCHER = '__voucher__';
 
-function ReturnDialog({ invoice, onClose, onDone }: { invoice: Invoice; onClose: () => void; onDone: () => void }) {
+function ReturnDialog({ invoice, preselect, onClose, onDone }: { invoice: Invoice; /** variant found by its code on the returns page: one piece is filled in */ preselect?: string | null; onClose: () => void; onDone: () => void }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language as Locale;
   const methods = usePaymentMethods();
   const approval = useApproval();
   const key = useMemo(() => newKey(), []);
-  const [rows, setRows] = useState(invoice.items.filter((i) => i.returnedQty < i.quantity).map((i) => ({ item: i, qty: '', condition: 'SELLABLE' as 'SELLABLE' | 'DAMAGED' | 'EXPIRED' })));
+  const [rows, setRows] = useState(() => {
+    const open = invoice.items.filter((i) => i.returnedQty < i.quantity);
+    const wanted = open.find((i) => i.variantId === preselect);
+    return open.map((i) => ({ item: i, qty: i === wanted ? '1' : '', condition: 'SELLABLE' as 'SELLABLE' | 'DAMAGED' | 'EXPIRED' }));
+  });
   const [reason, setReason] = useState('');
   // Default refund method = how the invoice was paid (its largest payment); the cashier can change it.
   const original = [...invoice.payments].sort((a, b) => Number(b.amount) - Number(a.amount))[0]?.method;

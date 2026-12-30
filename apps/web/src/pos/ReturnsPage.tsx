@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate, useSearchParams } from 'react-router';
 import { toast } from 'sonner';
-import { api } from '@/api';
+import { api, boundDevice } from '@/api';
 import { errorToast } from '@/auth/auth';
 import type { Page } from '@/catalog/types';
 import { PageHeader } from '@/components/Layout';
@@ -12,8 +12,9 @@ import { Button } from '@/components/ui/button';
 import { Badge, Card, Input, Select, Table, Td, Th, Tr } from '@/components/ui/primitives';
 import { formatDateTime, type Locale } from '@/i18n';
 import { formatMoney } from '@/lib/format';
+import { ReturnWithoutInvoiceDialog, type ReturnItem } from './ReturnWithoutInvoiceDialog';
 
-type Kind = 'FULL' | 'PARTIAL' | 'EXCHANGE' | 'CANCEL';
+type Kind = 'FULL' | 'PARTIAL' | 'EXCHANGE' | 'CANCEL' | 'NO_INVOICE';
 
 interface ReturnRow {
   id: string;
@@ -25,13 +26,22 @@ interface ReturnRow {
   cashRefund: string;
   exchangeCredit: string;
   refundMethod: { nameAr: string; nameEn: string } | null;
-  invoice: { id: string; number: string; customerName: string | null; customerPhone: string | null };
+  invoice: { id: string; number: string } | null;
+  customerName: string | null;
+  customerPhone: string | null;
   pieces: number;
   itemNames: string[];
   createdByName: string | null;
 }
 
-const KIND_TONE: Record<Kind, 'warning' | 'danger' | 'default' | 'muted'> = { FULL: 'warning', PARTIAL: 'muted', EXCHANGE: 'default', CANCEL: 'danger' };
+const KIND_TONE: Record<Kind, 'warning' | 'danger' | 'default' | 'muted'> = { FULL: 'warning', PARTIAL: 'muted', EXCHANGE: 'default', CANCEL: 'danger', NO_INVOICE: 'danger' };
+
+interface ItemLookup {
+  items: { variantId: string; code: number; name: string; price: string }[];
+  sales: { invoiceId: string; number: string; postedAt: string; customerName: string | null; customerPhone: string | null; variantId: string; name: string; sold: number; returnable: number; unitPaid: string }[];
+  moreSales: boolean;
+}
+type Found = ItemLookup & { invoice: { id: string; number: string } | null };
 
 /** Finds the invoice the cashier typed or scanned: the exact number, else the one invoice whose number ends with those digits. */
 async function findInvoice(input: string) {
@@ -44,6 +54,74 @@ async function findInvoice(input: string) {
     if (byDigits.length > 1) return 'many' as const;
   }
   return res.items.length === 1 ? res.items[0] : res.items.length ? ('many' as const) : null;
+}
+
+/** The item found by its code: the invoices it can come back from, and the way in when there is no invoice. */
+function ItemResult({ found, hasDevice, onWithout }: { found: Found; hasDevice: boolean; onWithout: (items: ReturnItem[]) => void }) {
+  const { t, i18n } = useTranslation();
+  const locale = i18n.language as Locale;
+  const navigate = useNavigate();
+  const name = found.items.length === 1 ? found.items[0]!.name : found.items[0]!.name.split(' — ')[0]!;
+  return (
+    <div className="mt-3 grid gap-3 border-t border-stone-200 pt-3 text-sm">
+      {found.invoice && (
+        <Button variant="outline" autoFocus className="justify-self-start" onClick={() => navigate(`/invoices/${found.invoice!.id}?return=1`)}>
+          {t('returnsList.openInvoiceNo', { number: found.invoice.number })}
+        </Button>
+      )}
+      {found.sales.length > 0 ? (
+        <div>
+          <p className="font-semibold">{t('returnsList.soldOn', { name })}</p>
+          <p className="mb-2 text-xs text-stone-500">{t('returnsList.soldOnHint')}</p>
+          <div className="max-h-80 overflow-y-auto">
+            <Table>
+              <thead>
+                <Tr className="hover:bg-transparent">
+                  <Th>{t('returnsList.invoice')}</Th>
+                  <Th>{t('returnsList.date')}</Th>
+                  <Th>{t('returnsList.customer')}</Th>
+                  <Th>{t('returnsList.items')}</Th>
+                  <Th>{t('returnsList.returnable')}</Th>
+                  <Th>{t('returnsList.unitPaid')}</Th>
+                  <Th />
+                </Tr>
+              </thead>
+              <tbody>
+                {found.sales.map((s, n) => (
+                  <Tr key={n}>
+                    <Td dir="ltr" className="text-start font-medium tabular">{s.number}</Td>
+                    <Td className="whitespace-nowrap tabular">{formatDateTime(s.postedAt, locale)}</Td>
+                    <Td>{s.customerName ?? '—'}</Td>
+                    <Td>{s.name}</Td>
+                    <Td className="tabular">{s.returnable}</Td>
+                    <Td className="tabular">{formatMoney(s.unitPaid, locale)}</Td>
+                    <Td>
+                      <Button size="sm" onClick={() => navigate(`/invoices/${s.invoiceId}?return=1&variant=${s.variantId}`)}>
+                        {t('returnsList.choose')}
+                      </Button>
+                    </Td>
+                  </Tr>
+                ))}
+              </tbody>
+            </Table>
+          </div>
+          {found.moreSales && <p className="mt-1 text-xs text-stone-500">{t('returnsList.moreSales')}</p>}
+        </div>
+      ) : (
+        <p>{t('returnsList.noSales', { name })}</p>
+      )}
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-stone-600">{t('returnsList.withoutInvoiceNote')}</span>
+        {found.items.map((i) => (
+          <Button key={i.variantId} variant="outline" size="sm" disabled={!hasDevice} onClick={() => onWithout([{ variantId: i.variantId, name: i.name, price: i.price }])}>
+            {t('returnsList.withoutInvoice')}
+            {found.items.length > 1 && `: ${i.name.split(' — ').slice(1).join(' — ') || i.name}`}
+          </Button>
+        ))}
+        {!hasDevice && <span className="text-xs text-stone-500">{t('returnsList.needsDevice')}</span>}
+      </div>
+    </div>
+  );
 }
 
 export function ReturnsPage() {
@@ -70,13 +148,19 @@ export function ReturnsPage() {
 
   const [invoiceNo, setInvoiceNo] = useState('');
   const [finding, setFinding] = useState(false);
-  const openInvoice = async () => {
+  const [found, setFound] = useState<Found | null>(null);
+  const [without, setWithout] = useState<ReturnItem[] | null>(null);
+  const hasDevice = !!boundDevice();
+  const search = async () => {
     const v = invoiceNo.trim();
     if (!v || finding) return;
     setFinding(true);
+    setFound(null);
     try {
-      const inv = await findInvoice(v);
-      if (!inv) toast.error(t('returnsList.notFound'));
+      const [inv, item] = await Promise.all([findInvoice(v), api.get<ItemLookup>(`/returns/by-item?code=${encodeURIComponent(v)}`)]);
+      // The same number can be an item and an invoice: then both are shown and the cashier chooses.
+      if (item.items.length) setFound({ ...item, invoice: inv && inv !== 'many' ? inv : null });
+      else if (!inv) toast.error(t('returnsList.notFound'));
       else if (inv === 'many') toast.error(t('returnsList.many'));
       else navigate(`/invoices/${inv.id}?return=1`);
     } catch (e) {
@@ -99,7 +183,7 @@ export function ReturnsPage() {
           className="flex flex-wrap items-center gap-2"
           onSubmit={(e) => {
             e.preventDefault();
-            void openInvoice();
+            void search();
           }}
         >
           <Input
@@ -116,6 +200,7 @@ export function ReturnsPage() {
           </Button>
           <span className="text-xs text-stone-500">{t('returnsList.newReturnHint')}</span>
         </form>
+        {found && <ItemResult found={found} hasDevice={hasDevice} onWithout={setWithout} />}
       </Card>
 
       <Card>
@@ -123,7 +208,7 @@ export function ReturnsPage() {
           <Input className="md:col-span-2" placeholder={t('returnsList.search')} defaultValue={f.q} onBlur={(e) => set('q', e.target.value.trim())} onKeyDown={(e) => e.key === 'Enter' && set('q', (e.target as HTMLInputElement).value.trim())} />
           <Select value={f.kind} onChange={(e) => set('kind', e.target.value)} aria-label={t('returnsList.kind')}>
             <option value="">{t('returnsList.allKinds')}</option>
-            {(['PARTIAL', 'FULL', 'EXCHANGE', 'CANCEL'] as const).map((k) => (
+            {(['PARTIAL', 'FULL', 'EXCHANGE', 'CANCEL', 'NO_INVOICE'] as const).map((k) => (
               <option key={k} value={k}>
                 {t(`returnsList.${k}`)}
               </option>
@@ -158,11 +243,11 @@ export function ReturnsPage() {
           </thead>
           <tbody>
             {list.data?.items.map((r) => (
-              <Tr key={r.id} className="cursor-pointer" onClick={() => navigate(`/invoices/${r.invoice.id}`)}>
+              <Tr key={r.id} className={r.invoice ? 'cursor-pointer' : ''} onClick={() => r.invoice && navigate(`/invoices/${r.invoice.id}`)}>
                 <Td dir="ltr" className="text-start font-medium tabular">{r.number}</Td>
                 <Td className="whitespace-nowrap tabular">{formatDateTime(r.createdAt, locale)}</Td>
-                <Td dir="ltr" className="text-start tabular">{r.invoice.number}</Td>
-                <Td>{r.invoice.customerName ?? '—'}</Td>
+                <Td dir="ltr" className="text-start tabular">{r.invoice?.number ?? '—'}</Td>
+                <Td>{r.customerName ?? '—'}</Td>
                 <Td className="max-w-64">
                   <div className="truncate text-xs" title={r.itemNames.join('، ')}>{r.itemNames.join('، ')}</div>
                   <div className="text-xs text-stone-500">{t('returnsList.pieces', { count: r.pieces })}</div>
@@ -200,6 +285,16 @@ export function ReturnsPage() {
           </div>
         </div>
       </Card>
+      {without && (
+        <ReturnWithoutInvoiceDialog
+          initial={without}
+          onClose={() => setWithout(null)}
+          onDone={() => {
+            setFound(null);
+            setInvoiceNo('');
+          }}
+        />
+      )}
     </div>
   );
 }

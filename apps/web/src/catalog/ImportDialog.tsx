@@ -14,7 +14,7 @@ interface Preview {
   valid: boolean;
   issueCount: number;
   issues: { row: number; field?: string; message: string }[];
-  summary: { rows: number; products: number; variants: number; newCategories: string[]; newSubcategories: string[]; newBrands: string[] };
+  summary: { updated: number; ignored: number; rows: number; products: number; variants: number; newCategories: string[]; newSubcategories: string[]; newBrands: string[] };
 }
 
 async function upload<T>(path: string, file: File): Promise<T> {
@@ -40,9 +40,9 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
     onError: (e) => errorToast(e, t('common.error')),
   });
   const commit = useMutation({
-    mutationFn: () => upload<{ created: number }>('/products-io/commit', file!),
+    mutationFn: () => upload<{ created: number; updated: number }>('/products-io/commit', file!),
     onSuccess: (r) => {
-      toast.success(t('importer.done', { count: r.created }));
+      toast.success(t('importer.done', { count: r.created, updated: r.updated }));
       void qc.invalidateQueries({ queryKey: ['products'] });
       void qc.invalidateQueries({ queryKey: ['categories'] });
       void qc.invalidateQueries({ queryKey: ['brands'] });
@@ -83,7 +83,7 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
             {preview.valid ? (
               <p className="flex items-center gap-2 rounded-md bg-sage/15 p-3 text-sm text-olive dark:text-sage">
                 <CheckCircle2 className="size-4" />
-                {t('importer.valid', { products: preview.summary.products, variants: preview.summary.variants })}
+                {t('importer.valid', { products: preview.summary.products, variants: preview.summary.variants, updated: preview.summary.updated })}
               </p>
             ) : (
               <p className="flex items-center gap-2 rounded-md bg-red-50 p-3 text-sm text-red-800 dark:bg-red-950 dark:text-red-300">
@@ -91,6 +91,7 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
                 {t('importer.invalid', { count: preview.issueCount })}
               </p>
             )}
+            {preview.summary.ignored > 0 && <p className="text-sm text-stone-500">{t('importer.ignored', { count: preview.summary.ignored })}</p>}
             {(preview.summary.newBrands.length > 0 || preview.summary.newCategories.length > 0) && (
               <div className="grid gap-2 text-sm">
                 {preview.summary.newBrands.length > 0 && (

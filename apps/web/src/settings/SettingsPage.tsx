@@ -13,6 +13,7 @@ import { Badge, Card, CardContent, CardDescription, CardHeader, CardTitle, Check
 import { ListState } from '@/components/ui/states';
 import { RulesDialog } from '@/hr/PayrollPages';
 import type { Device, ReceiptSettings } from '@/pos/types';
+import { ReceiptLayoutEditor, ReceiptPreview, type LockedParts } from './ReceiptLayout';
 import { formatMoney } from '@/lib/format';
 import type { Locale } from '@/i18n';
 import { cn } from '@/lib/utils';
@@ -45,11 +46,15 @@ interface Values {
   'printing.receipt': ReceiptSettings;
 }
 type Key = keyof Values;
+interface ReceiptOptions {
+  defaults: ReceiptSettings;
+  locked: LockedParts;
+}
 
 const TABS = ['general', 'pos', 'products', 'printing', 'hr', 'shipping', 'system'] as const;
 type Tab = (typeof TABS)[number];
 
-const useAllSettings = () => useQuery({ queryKey: ['settings', 'all'], queryFn: ({ signal }) => api.get<{ values: Values; branches: Branch[] }>('/settings', signal) });
+const useAllSettings = () => useQuery({ queryKey: ['settings', 'all'], queryFn: ({ signal }) => api.get<{ values: Values; branches: Branch[]; receipt: ReceiptOptions }>('/settings', signal) });
 
 /** One editable setting: local draft, save → PUT, every cached reader refreshed. */
 function useDraft<K extends Key>(key: K, saved: Values[K] | undefined) {
@@ -128,7 +133,7 @@ export function SettingsPage() {
             {tab === 'general' && <GeneralTab values={all.data.values} branches={all.data.branches} />}
             {tab === 'pos' && <PosTab values={all.data.values} />}
             {tab === 'products' && <ProductsTab values={all.data.values} />}
-            {tab === 'printing' && <PrintingTab values={all.data.values} />}
+            {tab === 'printing' && <PrintingTab values={all.data.values} branches={all.data.branches} receipt={all.data.receipt} />}
             {tab === 'hr' && <HrTab />}
             {tab === 'shipping' && <ShippingTab values={all.data.values} />}
             {tab === 'system' && <SystemTab values={all.data.values} />}
@@ -459,53 +464,67 @@ function ProductsTab({ values }: { values: Values }) {
   );
 }
 
-function PrintingTab({ values }: { values: Values }) {
+function PrintingTab({ values, branches, receipt }: { values: Values; branches: Branch[]; receipt: ReceiptOptions }) {
   const { t } = useTranslation();
   const { can } = useAuth();
   const p = useDraft('printing.receipt', values['printing.receipt']);
   const set = (patch: Partial<ReceiptSettings>) => p.set({ ...p.value, ...patch });
   return (
-    <>
-      <Section title={t('settings.receipt')} footer={<SaveBar dirty={p.dirty} pending={p.save.isPending} onSave={() => p.save.mutate()} />}>
-        <fieldset disabled={!can('settings.manage')} className="grid gap-4 sm:grid-cols-2">
-          <Field label={t('settings.paper')}>
-            <Select value={p.value.paper} onChange={(e) => set({ paper: e.target.value as ReceiptSettings['paper'] })}>
-              <option value="80">{t('settings.paper80')}</option>
-              <option value="58">{t('settings.paper58')}</option>
-              <option value="A4">{t('settings.paperA4')}</option>
-            </Select>
-          </Field>
-          <div className="flex flex-col justify-end gap-2">
-            <label className="flex items-center gap-2 text-sm">
-              <Checkbox checked={p.value.showLogo} onChange={(e) => set({ showLogo: e.target.checked })} />
-              {t('settings.showLogo')}
-            </label>
-            <label className="flex items-center gap-2 text-sm">
-              <Checkbox checked={p.value.showCashier} onChange={(e) => set({ showCashier: e.target.checked })} />
-              {t('settings.showCashier')}
-            </label>
-          </div>
-          <Field label={t('settings.header')}>
-            <Input value={p.value.header} maxLength={300} onChange={(e) => set({ header: e.target.value })} />
-          </Field>
-          <Field label={t('settings.footer')}>
-            <Input value={p.value.footer} maxLength={300} onChange={(e) => set({ footer: e.target.value })} />
-          </Field>
-          <div className="sm:col-span-2">
-            <Field label={t('settings.returnPolicy')}>
-              <Input value={p.value.returnPolicy} maxLength={300} onChange={(e) => set({ returnPolicy: e.target.value })} />
+    <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-4 lg:grid-cols-[minmax(0,1fr)_auto]">
+      <div className="grid min-w-0 gap-4">
+        <Section title={t('settings.receipt')} footer={<SaveBar dirty={p.dirty} pending={p.save.isPending} onSave={() => p.save.mutate()} />}>
+          <fieldset disabled={!can('settings.manage')} className="grid gap-4 sm:grid-cols-2">
+            <Field label={t('settings.paper')}>
+              <Select value={p.value.paper} onChange={(e) => set({ paper: e.target.value as ReceiptSettings['paper'] })}>
+                <option value="80">{t('settings.paper80')}</option>
+                <option value="58">{t('settings.paper58')}</option>
+                <option value="A4">{t('settings.paperA4')}</option>
+              </Select>
             </Field>
-          </div>
-          <div className="sm:col-span-2">
-            <Field label={t('settings.qrCaption')} hint={t(p.value.qrLinkId ? 'settings.qrCaptionHint' : 'settings.qrNone')}>
-              <Input value={p.value.qrCaption} maxLength={100} onChange={(e) => set({ qrCaption: e.target.value })} />
+            {p.value.paper === '80' ? (
+              <Field label={t('settings.width')} hint={t('settings.widthHint')}>
+                <Input type="number" dir="ltr" min={7} max={8} step={0.1} value={p.value.widthMm / 10} onChange={(e) => set({ widthMm: Math.round(num(e.target.value) * 100) / 10 })} />
+              </Field>
+            ) : (
+              <span className="max-sm:hidden" />
+            )}
+            <Field label={t('settings.header')}>
+              <Input value={p.value.header} maxLength={300} onChange={(e) => set({ header: e.target.value })} />
             </Field>
-          </div>
-        </fieldset>
-      </Section>
-      <LinkCard title={t('qr.title')} text={t('qr.subtitle')} to="/qr" label={t('qr.open')} show={can('settings.manage')} />
-      <LinkCard title={t('settings.labels')} text={t('settings.labelsHint')} to="/barcodes" label={t('settings.openLabels')} show={can('barcodes.print')} />
-    </>
+            <Field label={t('settings.footer')}>
+              <Input value={p.value.footer} maxLength={300} onChange={(e) => set({ footer: e.target.value })} />
+            </Field>
+            <div className="sm:col-span-2">
+              <Field label={t('settings.returnPolicy')}>
+                <Input value={p.value.returnPolicy} maxLength={300} onChange={(e) => set({ returnPolicy: e.target.value })} />
+              </Field>
+            </div>
+            <div className="sm:col-span-2">
+              <Field label={t('settings.qrCaption')} hint={t(p.value.qrLinkId ? 'settings.qrCaptionHint' : 'settings.qrNone')}>
+                <Input value={p.value.qrCaption} maxLength={100} onChange={(e) => set({ qrCaption: e.target.value })} />
+              </Field>
+            </div>
+          </fieldset>
+          <fieldset disabled={!can('settings.manage')} className="grid gap-3 border-t border-stone-200 pt-4">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <p className="font-semibold">{t('settings.layout')}</p>
+                <p className="text-xs text-stone-500">{t('settings.layoutHint')}</p>
+              </div>
+              <Button type="button" variant="outline" size="sm" onClick={() => set({ fields: receipt.defaults.fields })}>
+                {t('settings.layoutReset')}
+              </Button>
+            </div>
+            <ReceiptLayoutEditor value={p.value.fields} locked={receipt.locked} onChange={(fields) => set({ fields })} />
+          </fieldset>
+        </Section>
+        <LinkCard title={t('qr.title')} text={t('qr.subtitle')} to="/qr" label={t('qr.open')} show={can('settings.manage')} />
+        <LinkCard title={t('settings.labels')} text={t('settings.labelsHint')} to="/barcodes" label={t('settings.openLabels')} show={can('barcodes.print')} />
+      </div>
+      <div className="lg:sticky lg:top-4">
+        <ReceiptPreview settings={p.value} branch={branches[0]!} />
+      </div>
+    </div>
   );
 }
 

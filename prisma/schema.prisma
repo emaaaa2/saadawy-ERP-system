@@ -1156,7 +1156,7 @@ model Return {
   number            String         @unique // RET-01-000001
   idempotencyKey    String         @unique @db.Uuid
   kind              ReturnKind
-  invoiceId         String         @db.Uuid
+  invoiceId         String?        @db.Uuid // null = returned by item code without an invoice (supervisor approved)
   exchangeInvoiceId String?        @db.Uuid // new invoice created for an exchange
   status            DocumentStatus @default(POSTED)
   refundTotal       Decimal        @db.Decimal(14, 2)
@@ -1173,9 +1173,11 @@ model Return {
   exchangeCredit    Decimal        @default(0) @db.Decimal(14, 2) // value applied to the exchange invoice
   voucherRefund     Decimal        @default(0) @db.Decimal(14, 2) // value given back as a purchase voucher
   journalEntryId    String?        @db.Uuid
+  customerName      String? // only without an invoice
+  customerPhone     String?
   createdAt         DateTime       @default(now()) @db.Timestamptz(3)
 
-  invoice SalesInvoice @relation(fields: [invoiceId], references: [id])
+  invoice SalesInvoice? @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
   items   ReturnItem[]
 
   @@index([invoiceId])
@@ -1186,7 +1188,7 @@ model Return {
 model ReturnItem {
   id           String         @id @default(uuid(7)) @db.Uuid
   returnId     String         @db.Uuid
-  salesItemId  String         @db.Uuid
+  salesItemId  String?        @db.Uuid // null = returned without an invoice
   variantId    String         @db.Uuid
   quantity     Int
   refundAmount Decimal        @db.Decimal(14, 2)
@@ -1194,7 +1196,7 @@ model ReturnItem {
   condition    StockCondition
 
   return    Return         @relation(fields: [returnId], references: [id])
-  salesItem SalesItem      @relation(fields: [salesItemId], references: [id])
+  salesItem SalesItem?     @relation(fields: [salesItemId], references: [id], onDelete: Restrict)
   variant   ProductVariant @relation(fields: [variantId], references: [id])
 
   @@index([returnId])

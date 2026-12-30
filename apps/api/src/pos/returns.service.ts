@@ -19,6 +19,9 @@ import { requireDevice, requireOpenShift } from './shifts.service';
 import { VouchersService, voucherCustomerSchema } from './vouchers.service';
 
 type Tx = Prisma.TransactionClient;
+
+const variantName = { nameAr: true, isDefault: true, product: { select: { nameAr: true } } } satisfies Prisma.ProductVariantSelect;
+const displayName = (v: { nameAr: string | null; isDefault: boolean; product: { nameAr: string } }) => (v.isDefault || !v.nameAr ? v.product.nameAr : `${v.product.nameAr} — ${v.nameAr}`);
 const D = (v: { toString(): string } | string | number) => new Prisma.Decimal(v.toString());
 
 /** Refund as a purchase voucher instead of money (customer's choice at the counter). */
@@ -56,10 +59,42 @@ export const returnSchema = z.object({
   approvalToken: z.string().max(2000).optional().nullable(),
 });
 
+/** Return by item code when there is no invoice: valued at today's sale price, money or voucher back, no exchange. */
+export const returnWithoutInvoiceSchema = z.object({
+  lines: z
+    .array(
+      z.object({
+        variantId: z.string().uuid(),
+        quantity: z.number().int().positive().max(1000),
+        condition: z.enum(['SELLABLE', 'DAMAGED', 'EXPIRED']).default('SELLABLE'),
+      }),
+    )
+    .min(1, 'اختر صنفًا واحدًا على الأقل')
+    .max(50),
+  reason: z.string().trim().min(3, 'اكتب سبب المرتجع').max(300),
+  customerName: z.string().trim().max(120).optional().nullable(),
+  customerPhone: z.string().trim().max(30).optional().nullable(),
+  refundMethodId: z.string().uuid().optional().nullable(),
+  /** Give a purchase voucher, valid until this day, instead of money. */
+  voucherExpiresAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'تاريخ غير صحيح').optional().nullable(),
+  approvalToken: z.string().max(2000).optional().nullable(),
+});
+
+export const returnLookupSchema = z.object({ code: z.string().trim().min(1).max(60) });
+
+/** Approvals already spent on a return without an invoice (they live 2 minutes): one approval = one such return. */
+const spentApprovals = new Map<string, number>();
+const claimApproval = (token: string) => {
+  for (const [k, at] of spentApprovals) if (at < Date.now() - 5 * 60_000) spentApprovals.delete(k);
+  if (spentApprovals.has(token)) return false;
+  spentApprovals.set(token, Date.now());
+  return true;
+};
+
 export const listReturnsSchema = z.object({
   /** Return number, invoice number, or customer name / phone. */
   q: z.string().trim().max(60).optional(),
-  kind: z.enum(['FULL', 'PARTIAL', 'EXCHANGE', 'CANCEL']).optional(),
+  kind: z.enum(['FULL', 'PARTIAL', 'EXCHANGE', 'CANCEL', 'NO_INVOICE']).optional(),
   from: z.coerce.date().optional(),
   to: z.coerce.date().optional(),
   page: z.coerce.number().int().min(1).default(1),
@@ -124,7 +159,7 @@ export class ReturnsService {
     const number = (await branchDocument(tx, 'RET', branch.code)).formatted;
     const returnId = crypto.randomUUID();
     const refundedByItem = new Map<string, Prisma.Decimal>();
-    for (const r of invoice.returns) for (const ri of r.items) refundedByItem.set(ri.salesItemId, (refundedByItem.get(ri.salesItemId) ?? D(0)).plus(ri.refundAmount));
+    for (const r of invoice.returns) for (const ri of r.items) if (ri.salesItemId) refundedByItem.set(ri.salesItemId, (refundedByItem.get(ri.salesItemId) ?? D(0)).plus(ri.refundAmount));
 
     let refundTotal = D(0);
     let costBack = D(0); // sellable goods back to stock
@@ -315,6 +350,188 @@ export class ReturnsService {
   }
 
   /**
+   * Return by item code without an invoice (lost receipt, or bought on the old system) — one transaction:
+   * • nothing proves the sale, so a supervisor approves every one, whoever is signed in; an approval works once;
+   * • valued at today's sale price, taken from the item itself and never from the request;
+   * • sellable goods come back at the item's current average cost, damaged / expired ones become a loss.
+   */
+  async createWithoutInvoice(user: AuthUser, ctx: AuditContext, deviceId: string | undefined, idempotencyKey: string, input: z.infer<typeof returnWithoutInvoiceSchema>) {
+    const replay = async () => {
+      const r = await this.prisma.return.findUnique({ where: { idempotencyKey } });
+      if (!r) return null;
+      const voucher = await this.prisma.purchaseVoucher.findFirst({ where: { returnId: r.id }, select: { code: true } });
+      return { replayed: true, id: r.id, number: r.number, refundTotal: r.refundTotal.toFixed(2), cashRefund: r.cashRefund.toFixed(2), voucherRefund: r.voucherRefund.toFixed(2), voucherCode: voucher?.code ?? null };
+    };
+    const existing = await replay();
+    if (existing) return existing;
+    const approver = verifyOverride(input.approvalToken, 'sales.return.create');
+    if (!approver || !claimApproval(input.approvalToken!)) {
+      throw new AppError('RETURN_APPROVAL_REQUIRED', 'المرتجع من غير فاتورة محتاج موافقة مشرف كل مرة', HttpStatus.FORBIDDEN);
+    }
+    try {
+      return await this.prisma.$transaction((tx) => this.withoutInvoiceInTx(tx, user, ctx, deviceId, idempotencyKey, approver, input), { timeout: 60_000 });
+    } catch (e) {
+      spentApprovals.delete(input.approvalToken!); // nothing was recorded: the approval is still good for a retry
+      if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002' && String(e.meta?.target ?? '').includes('idempotencyKey')) {
+        const r = await replay();
+        if (r) return r;
+      }
+      throw e;
+    }
+  }
+
+  private async withoutInvoiceInTx(tx: Tx, user: AuthUser, ctx: AuditContext, deviceId: string | undefined, idempotencyKey: string, approver: string, input: z.infer<typeof returnWithoutInvoiceSchema>) {
+    const device = await requireDevice(tx, user, deviceId);
+    const shift = await requireOpenShift(tx, device.id);
+    const branch = await tx.branch.findUniqueOrThrow({ where: { id: device.branchId } });
+    const sellable = await defaultLocation(tx, branch.id);
+    const variants = new Map(
+      (
+        await tx.productVariant.findMany({
+          where: { id: { in: input.lines.map((l) => l.variantId) } },
+          select: { ...variantName, id: true, salePrice: true, avgCost: true, product: { select: { nameAr: true, salePrice: true } } },
+        })
+      ).map((v) => [v.id, v]),
+    );
+    const number = (await branchDocument(tx, 'RET', branch.code)).formatted;
+    const returnId = crypto.randomUUID();
+    let refundTotal = D(0);
+    let costBack = D(0);
+    let costLost = D(0);
+    const itemRows: Prisma.ReturnItemCreateManyInput[] = [];
+    // Same order for every request, so two tills returning the same items cannot deadlock.
+    for (const l of [...input.lines].sort((a, b) => a.variantId.localeCompare(b.variantId))) {
+      const v = variants.get(l.variantId);
+      if (!v) throw notFound('الصنف');
+      const price = v.salePrice ?? v.product.salePrice;
+      if (!price.greaterThan(0)) throw conflict('NO_PRICE', `"${displayName(v)}" مالوش سعر بيع`);
+      // Stock without a cost would later sell as pure profit, and would block loading its real opening stock.
+      if (v.avgCost.isZero()) throw conflict('NO_COST', `"${displayName(v)}" لسه مالوش سعر شراء على السيستم، فمينفعش يرجع المخزون`);
+      const id = crypto.randomUUID();
+      const refund = D(toMoney(dec(price.toString()).times(l.quantity)).toFixed(2));
+      const cost = D(toMoney(dec(v.avgCost.toString()).times(l.quantity)).toFixed(2));
+      const base = { variantId: v.id, quantity: l.quantity, refType: 'SALES_RETURN', refId: returnId, refLineId: id, reason: `${number} — ${input.reason}`, userId: user.id };
+      if (l.condition === 'SELLABLE') {
+        await applyMovement(tx, { ...base, locationId: sellable.id, type: 'SALE_RETURN', unitCost: v.avgCost, batch: { batchNumber: 'RETURN' } });
+        costBack = costBack.plus(cost);
+      } else {
+        const holding = await locationOfCondition(tx, branch.id, l.condition);
+        if (holding) await applyMovement(tx, { ...base, locationId: holding.id, type: l.condition === 'DAMAGED' ? 'DAMAGE' : 'EXPIRED', unitCost: '0', batch: { batchNumber: 'WRITE-OFF' } });
+        costLost = costLost.plus(cost);
+      }
+      refundTotal = refundTotal.plus(refund);
+      itemRows.push({ id, returnId, salesItemId: null, variantId: v.id, quantity: l.quantity, refundAmount: refund, unitCost: v.avgCost, condition: l.condition });
+    }
+
+    const customerName = input.customerName || null;
+    const customerPhone = input.customerPhone ? (normalizeEgyptPhone(input.customerPhone) ?? input.customerPhone) : null;
+    const asVoucher = !!input.voucherExpiresAt;
+    const refund = asVoucher ? null : await this.refundAccount(tx, input.refundMethodId, shift.cashAccountId);
+    const memo = `${number} — من غير فاتورة`;
+    const journalEntryId = await postJournal(tx, {
+      branchId: branch.id,
+      refType: 'SALES_RETURN',
+      refId: returnId,
+      memo,
+      createdById: user.id,
+      lines: [
+        { account: ACCOUNTS.SALES_RETURNS, debit: refundTotal },
+        refund ? { account: await ledgerCodeOf(tx, refund.accountId), credit: refundTotal } : { account: ACCOUNTS.PURCHASE_VOUCHERS, credit: refundTotal },
+        { account: ACCOUNTS.INVENTORY, debit: costBack },
+        { account: ACCOUNTS.INVENTORY_LOSSES, debit: costLost },
+        { account: ACCOUNTS.COGS, credit: costBack.plus(costLost) },
+      ],
+    });
+    if (refund) {
+      await moveMoney(tx, { accountId: refund.accountId, amount: refundTotal.negated(), type: 'REFUND', refType: 'SALES_RETURN', refId: returnId, journalEntryId, description: memo, userId: user.id });
+    }
+    await tx.return.create({
+      data: {
+        id: returnId,
+        number,
+        idempotencyKey,
+        kind: 'PARTIAL', // shown as "without invoice" wherever invoiceId is null
+        invoiceId: null,
+        refundTotal,
+        costReversal: costBack.plus(costLost),
+        refundMethodId: refund ? (input.refundMethodId ?? null) : null,
+        refundAccountId: refund?.accountId ?? null,
+        cashRefund: refund ? refundTotal : D(0),
+        voucherRefund: refund ? D(0) : refundTotal,
+        reason: input.reason,
+        customerName,
+        customerPhone,
+        createdById: user.id,
+        approvedById: approver,
+        branchId: branch.id,
+        shiftId: shift.id,
+        deviceId: device.id,
+        journalEntryId,
+      },
+    });
+    await tx.returnItem.createMany({ data: itemRows });
+    const voucher = asVoucher
+      ? await this.vouchers.issueInTx(tx, { ...ctx, deviceId: device.id }, {
+          source: 'RETURN',
+          amount: refundTotal,
+          customer: { name: customerName ?? 'عميل', phone: customerPhone },
+          expiresAt: input.voucherExpiresAt!,
+          returnId,
+          branchId: branch.id,
+          userId: user.id,
+          notes: `مرتجع ${number} من غير فاتورة`,
+        })
+      : null;
+    await this.audit.record(tx, { ...ctx, branchId: branch.id, deviceId: device.id }, {
+      action: 'sale.return_without_invoice',
+      entityType: 'Return',
+      entityId: returnId,
+      after: { number, refund: refundTotal.toFixed(2), approvedBy: approver, customerName, customerPhone, ...(voucher ? { voucher: voucher.code } : {}), lines: input.lines },
+      reason: input.reason,
+    });
+    return {
+      id: returnId,
+      number,
+      refundTotal: refundTotal.toFixed(2),
+      cashRefund: (refund ? refundTotal : D(0)).toFixed(2),
+      voucherRefund: (refund ? D(0) : refundTotal).toFixed(2),
+      voucherCode: voucher?.code ?? null,
+    };
+  }
+
+  /** What a scanned barcode or typed item number can be returned from: the item (all its colours for a number) and its invoices, newest first. */
+  async byItem(user: AuthUser, f: z.infer<typeof returnLookupSchema>) {
+    const select = { ...variantName, id: true, salePrice: true, avgCost: true, status: true, product: { select: { id: true, code: true, nameAr: true, nameEn: true, salePrice: true } }, nameEn: true } satisfies Prisma.ProductVariantSelect;
+    const barcode = await this.prisma.productBarcode.findUnique({ where: { value: f.code }, select: { variant: { select } } });
+    const variants = barcode
+      ? [barcode.variant]
+      : /^\d{1,9}$/.test(f.code)
+        ? await this.prisma.productVariant.findMany({ where: { product: { code: Number(f.code) } }, orderBy: { seq: 'asc' }, select })
+        : [];
+    if (!variants.length) return { items: [], sales: [], moreSales: false };
+    const LIMIT = 50;
+    const branches = user.isSuperAdmin ? Prisma.empty : Prisma.sql`AND i."branchId" = ANY(${user.branches.map((b) => b.id)}::uuid[])`;
+    const sales = await this.prisma.$queryRaw<
+      { invoiceId: string; number: string; postedAt: Date; customerName: string | null; customerPhone: string | null; variantId: string; name: string; sold: number; returnable: number; unitPaid: Prisma.Decimal }[]
+    >`
+      SELECT i.id AS "invoiceId", i.number, i."postedAt", i."customerName", i."customerPhone", it."variantId", it."nameSnapshot" AS name,
+        it.quantity AS sold, it.quantity - it."returnedQty" AS returnable, ROUND(it."netTotal" / it.quantity, 2) AS "unitPaid"
+      FROM sales_items it JOIN sales_invoices i ON i.id = it."invoiceId"
+      WHERE it."variantId" = ANY(${variants.map((v) => v.id)}::uuid[]) AND i.status = 'POSTED' AND it."returnedQty" < it.quantity ${branches}
+      ORDER BY i."postedAt" DESC, it."lineNo" LIMIT ${LIMIT + 1}`;
+    return {
+      items: variants.map((v) => ({
+        variantId: v.id,
+        code: v.product.code,
+        name: displayName(v),
+        price: (v.salePrice ?? v.product.salePrice).toFixed(2),
+      })),
+      sales: sales.slice(0, LIMIT).map((s) => ({ ...s, unitPaid: s.unitPaid.toFixed(2) })),
+      moreSales: sales.length > LIMIT,
+    };
+  }
+
+  /**
    * Cancelling a posted invoice (R11) = a documented full return of whatever is still not returned + status
    * CANCELLED. The original invoice is never edited or deleted.
    */
@@ -350,9 +567,9 @@ export class ReturnsService {
   }
 
   async get(user: AuthUser, id: string) {
-    const r = await this.prisma.return.findUnique({ where: { id }, include: { items: { include: { salesItem: { select: { nameSnapshot: true, unitPrice: true } } } }, invoice: { select: { id: true, number: true, customerName: true, branchId: true } } } });
+    const r = await this.prisma.return.findUnique({ where: { id }, include: { items: { include: { salesItem: { select: { nameSnapshot: true, unitPrice: true } }, variant: { select: variantName } } }, invoice: { select: { id: true, number: true, customerName: true, branchId: true } } } });
     if (!r) throw notFound('المرتجع');
-    assertBranchAccess(user, r.invoice.branchId);
+    assertBranchAccess(user, (r.invoice?.branchId ?? r.branchId)!);
     return r;
   }
 
@@ -363,21 +580,28 @@ export class ReturnsService {
   async list(user: AuthUser, f: z.infer<typeof listReturnsSchema>) {
     const q = f.q;
     const phone = q ? normalizeEgyptPhone(q) : null;
-    const invoice: Prisma.SalesInvoiceWhereInput = {
-      ...(user.isSuperAdmin ? {} : { branchId: { in: user.branches.map((b) => b.id) } }),
-      ...(f.kind === 'CANCEL' ? { status: 'CANCELLED' } : f.kind === 'FULL' ? { status: { not: 'CANCELLED' } } : {}),
-    };
+    const branches = user.isSuperAdmin ? null : { in: user.branches.map((b) => b.id) };
+    const ofKind: Prisma.ReturnWhereInput =
+      f.kind === 'CANCEL'
+        ? { kind: 'FULL', invoice: { status: 'CANCELLED' } }
+        : f.kind === 'FULL'
+          ? { kind: 'FULL', invoice: { status: { not: 'CANCELLED' } } }
+          : f.kind === 'NO_INVOICE'
+            ? { invoiceId: null }
+            : f.kind
+              ? { kind: f.kind, invoiceId: { not: null } }
+              : {};
     const where: Prisma.ReturnWhereInput = {
       status: 'POSTED',
-      invoice,
-      ...(f.kind === 'CANCEL' ? { kind: 'FULL' } : f.kind ? { kind: f.kind } : {}),
+      AND: [ofKind, branches ? { OR: [{ invoice: { branchId: branches } }, { invoiceId: null, branchId: branches }] } : {}],
       ...(q
         ? {
             OR: [
               { number: { contains: q, mode: 'insensitive' } },
               { invoice: { number: { contains: q, mode: 'insensitive' } } },
               { invoice: { customerName: { contains: q, mode: 'insensitive' } } },
-              ...(phone ? [{ invoice: { customerPhone: phone } }] : []),
+              { customerName: { contains: q, mode: 'insensitive' } },
+              ...(phone ? [{ invoice: { customerPhone: phone } }, { customerPhone: phone }] : []),
             ],
           }
         : {}),
@@ -392,7 +616,7 @@ export class ReturnsService {
         take: f.pageSize,
         include: {
           invoice: { select: { id: true, number: true, status: true, customerName: true, customerPhone: true } },
-          items: { select: { quantity: true, salesItem: { select: { nameSnapshot: true } } } },
+          items: { select: { quantity: true, salesItem: { select: { nameSnapshot: true } }, variant: { select: variantName } } },
         },
       }),
       this.prisma.return.aggregate({ where, _sum: { refundTotal: true, cashRefund: true } }),
@@ -412,15 +636,17 @@ export class ReturnsService {
         id: r.id,
         number: r.number,
         createdAt: r.createdAt,
-        kind: r.kind === 'FULL' && r.invoice.status === 'CANCELLED' ? 'CANCEL' : r.kind,
+        kind: !r.invoice ? 'NO_INVOICE' : r.kind === 'FULL' && r.invoice.status === 'CANCELLED' ? 'CANCEL' : r.kind,
         reason: r.reason,
         refundTotal: r.refundTotal.toFixed(2),
         cashRefund: r.cashRefund.toFixed(2),
         exchangeCredit: r.exchangeCredit.toFixed(2),
         refundMethod: r.refundMethodId ? (method.get(r.refundMethodId) ?? null) : null,
-        invoice: { id: r.invoice.id, number: r.invoice.number, customerName: r.invoice.customerName, customerPhone: r.invoice.customerPhone },
+        invoice: r.invoice ? { id: r.invoice.id, number: r.invoice.number } : null,
+        customerName: r.invoice ? r.invoice.customerName : r.customerName,
+        customerPhone: r.invoice ? r.invoice.customerPhone : r.customerPhone,
         pieces: r.items.reduce((a, i) => a + i.quantity, 0),
-        itemNames: r.items.map((i) => i.salesItem.nameSnapshot),
+        itemNames: r.items.map((i) => i.salesItem?.nameSnapshot ?? displayName(i.variant)),
         createdByName: userName.get(r.createdById) ?? null,
       })),
     };

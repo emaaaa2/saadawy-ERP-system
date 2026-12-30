@@ -6,7 +6,7 @@ import { auditCtx, CurrentUser, RequirePermission } from '../auth/decorators';
 import { AppError } from '../common/errors';
 import { parse, uuid } from '../common/validation';
 import { editInvoiceSchema, InvoiceEditService } from './invoice-edit.service';
-import { cancelSchema, listReturnsSchema, returnSchema, ReturnsService } from './returns.service';
+import { cancelSchema, listReturnsSchema, returnLookupSchema, returnSchema, returnWithoutInvoiceSchema, ReturnsService } from './returns.service';
 import { heldSchema, listInvoicesSchema, saleSchema, SalesService } from './sales.service';
 import { DEVICE_HEADER } from './shifts.service';
 
@@ -119,6 +119,20 @@ export class PosController {
   @RequirePermission('sales.invoice.view')
   createReturn(@CurrentUser() user: AuthUser, @Body() body: unknown, @Req() req: AppRequest) {
     return this.returns.create(user, ctxOf(req), req.header(DEVICE_HEADER), idempotencyKey(req), parse(returnSchema, body));
+  }
+
+  /** Return by item code without an invoice: always needs a fresh supervisor approval (checked inside). */
+  @Post('returns/without-invoice')
+  @RequirePermission('sales.invoice.view')
+  createReturnWithoutInvoice(@CurrentUser() user: AuthUser, @Body() body: unknown, @Req() req: AppRequest) {
+    return this.returns.createWithoutInvoice(user, ctxOf(req), req.header(DEVICE_HEADER), idempotencyKey(req), parse(returnWithoutInvoiceSchema, body));
+  }
+
+  /** Item code or barcode → the item and the invoices it can still be returned from. */
+  @Get('returns/by-item')
+  @RequirePermission('sales.invoice.view')
+  returnsByItem(@CurrentUser() user: AuthUser, @Query() query: unknown) {
+    return this.returns.byItem(user, parse(returnLookupSchema, query));
   }
 
   @Get('returns')

@@ -1,4 +1,6 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { money as toMoney } from '@saadawy/shared';
 import ExcelJS from 'exceljs';
 import { z } from 'zod';
 import { AuditContext, AuditService } from '../audit/audit.service';
@@ -49,7 +51,8 @@ export interface ImportIssue {
 }
 
 const YES = new Set(['نعم', 'yes', 'y', 'true', '1', 'صح']);
-const MAX_ROWS = 5000;
+/** Above the whole catalogue (about 4,900 rows), so an exported file can always be imported again. */
+const MAX_ROWS = 20_000;
 
 function cellText(v: ExcelJS.CellValue): string {
   if (v === null || v === undefined) return '';
@@ -68,6 +71,17 @@ function safeText(v: string) {
   return /^[=+\-@\t\r]/.test(v) ? `'${v}` : v;
 }
 
+/** Takes off the ' that safeText put in front. */
+const unsafeText = (v: string) => (/^'[=+\-@]/.test(v) ? v.slice(1) : v);
+
+interface ProductUpdate {
+  id: string;
+  code: number;
+  version: number;
+  before: { nameAr: string; nameEn: string | null; salePrice: string; minStock: number };
+  data: { nameAr?: string; nameEn?: string; salePrice?: string; minStock?: number };
+}
+
 @Injectable()
 export class ImportExportService {
   constructor(
@@ -83,7 +97,8 @@ export class ImportExportService {
       if (isCsv) {
         const { Readable } = await import('node:stream');
         const text = file.buffer.toString('utf8').replace(/^﻿/, '');
-        await wb.csv.read(Readable.from([text]));
+        // Cells stay text: guessing would drop the leading zeros of barcodes and turn some names into dates.
+        await wb.csv.read(Readable.from([text]), { map: (v: unknown) => v });
       } else {
         await wb.xlsx.load(file.buffer as unknown as ArrayBuffer);
       }
@@ -98,7 +113,7 @@ export class ImportExportService {
       const c = COLUMNS.find((c) => c.ar.toLowerCase() === h || c.en.toLowerCase() === h || c.key.toLowerCase() === h);
       if (c) headerMap.set(col, c.key);
     });
-    if (![...headerMap.values()].includes('nameAr')) {
+    if (![...headerMap.values()].some((k) => k === 'nameAr' || k === 'code')) {
       throw new AppError('INVALID_FILE', 'لم يتم العثور على عمود "اسم الصنف عربي" في الصف الأول', HttpStatus.UNPROCESSABLE_ENTITY);
     }
     const rows: Row[] = [];
@@ -106,7 +121,7 @@ export class ImportExportService {
       if (n === 1) return;
       const r: Row = { __row: n };
       headerMap.forEach((key, col) => {
-        const t = cellText(row.getCell(col).value);
+        const t = unsafeText(cellText(row.getCell(col).value));
         if (t) r[key] = t;
       });
       if (Object.keys(r).length > 1) rows.push(r);
@@ -118,6 +133,7 @@ export class ImportExportService {
   /**
    * Validates the whole file and builds the product payloads. Nothing is written.
    * Rows sharing the same "product group" become variants of one product.
+   * Rows with a product code (an exported file) update that product: see buildUpdates.
    */
   private async build(rows: Row[]) {
     const issues: ImportIssue[] = [];
@@ -129,12 +145,11 @@ export class ImportExportService {
     const newSubcategories = new Set<string>();
     const newBrands = new Set<string>();
 
+    const coded = rows.filter((r) => r.code);
+    const { updates, ignored } = await this.buildUpdates(coded, issues);
     const groups = new Map<string, Row[]>();
     for (const r of rows) {
-      if (r.code) {
-        issues.push({ row: r.__row, field: 'code', message: 'الاستيراد يضيف أصنافًا جديدة فقط؛ اترك كود الصنف فارغًا (يُولد تلقائيًا)' });
-        continue;
-      }
+      if (r.code) continue;
       const key = r.productRef ? `ref:${r.productRef}` : `row:${r.__row}`;
       groups.set(key, [...(groups.get(key) ?? []), r]);
     }
@@ -241,8 +256,11 @@ export class ImportExportService {
     issues.sort((a, b) => a.row - b.row);
     return {
       payloads,
+      updates,
       issues,
       summary: {
+        updated: updates.length,
+        ignored,
         rows: rows.length,
         products: payloads.length,
         variants: payloads.reduce((a, p) => a + (p.input as { variants: unknown[] }).variants.length, 0),
@@ -251,6 +269,107 @@ export class ImportExportService {
         newBrands: [...newBrands],
       },
     };
+  }
+
+  /**
+   * Rows of products that already exist: names, sale price and minimum stock follow the file; an empty cell or a missing
+   * column changes nothing. Stock, cost and colour prices are never taken from a file (they need a count, a purchase or
+   * the product page), so different values there are only counted in `ignored`.
+   */
+  private async buildUpdates(rows: Row[], issues: ImportIssue[]) {
+    const updates: ProductUpdate[] = [];
+    let ignored = 0;
+    if (!rows.length) return { updates, ignored };
+    const digits = (v: string) => v.replace(/,/g, '').replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)));
+    const byCode = new Map<number, Row[]>();
+    for (const r of rows) {
+      const code = Number(digits(r.code!));
+      if (!Number.isInteger(code) || code <= 0 || code > 2_147_483_647) issues.push({ row: r.__row, field: 'code', message: 'كود الصنف غير صحيح' });
+      else byCode.set(code, [...(byCode.get(code) ?? []), r]);
+    }
+    const products = await this.prisma.product.findMany({
+      where: { code: { in: [...byCode.keys()] } },
+      include: { variants: { orderBy: { seq: 'asc' } } },
+    });
+    const known = new Map(products.map((p) => [p.code, p]));
+    const stock = await this.products.stockByVariant(this.prisma, products.flatMap((p) => p.variants.map((v) => v.id)));
+    for (const [code, group] of byCode) {
+      const p = known.get(code);
+      if (!p) {
+        issues.push({ row: group[0]!.__row, field: 'code', message: `لا يوجد صنف بالكود ${code}؛ اترك الكود فارغًا لإضافة صنف جديد` });
+        continue;
+      }
+      if (group.length > Math.max(1, p.variants.length)) {
+        issues.push({ row: group.at(-1)!.__row, field: 'code', message: `كود الصنف ${code} مكرر في الملف` });
+        continue;
+      }
+      // Colours repeat the product's own values on every row, so one edited row is enough; two different edits are not.
+      const changed = (key: 'nameAr' | 'nameEn' | 'salePrice' | 'minStock', current: string, read: (v: string, r: Row) => string | undefined) => {
+        let next: string | undefined;
+        for (const r of group) {
+          if (r[key] === undefined) continue;
+          const v = read(r[key]!, r);
+          if (v === undefined || v === current) continue;
+          if (next !== undefined && next !== v) issues.push({ row: r.__row, field: key, message: 'قيم مختلفة لنفس الصنف في أكثر من صف' });
+          next = v;
+        }
+        return next;
+      };
+      const name = (max: number, field: string) => (v: string, r: Row) => {
+        if (v.length <= max) return v;
+        issues.push({ row: r.__row, field, message: `الحد الأقصى ${max} حرف` });
+        return undefined;
+      };
+      const nameAr = changed('nameAr', p.nameAr.trim(), name(200, 'nameAr'));
+      const nameEn = changed('nameEn', (p.nameEn ?? '').trim(), name(200, 'nameEn'));
+      const salePrice = changed('salePrice', p.salePrice.toFixed(2), (v, r) => {
+        const n = digits(v);
+        if (/^\d{1,10}(\.\d+)?$/.test(n)) return toMoney(n).toFixed(2);
+        issues.push({ row: r.__row, field: 'salePrice', message: 'رقم غير صحيح' });
+        return undefined;
+      });
+      const minStock = changed('minStock', String(p.minStock), (v, r) => {
+        const n = digits(v);
+        if (/^\d{1,6}$/.test(n)) return String(Number(n));
+        issues.push({ row: r.__row, field: 'minStock', message: 'رقم غير صحيح' });
+        return undefined;
+      });
+      group.forEach((r, i) => {
+        const v = p.variants[i];
+        const differs = (cell: string | undefined, now: number) => cell !== undefined && Number(digits(cell)) !== now;
+        if (v && (differs(r.onHand, stock.get(v.id)?.onHand ?? 0) || differs(r.purchaseCost, Number(v.avgCost.toFixed(2))) || differs(r.variantPrice, v.salePrice ? Number(v.salePrice.toFixed(2)) : NaN))) ignored++;
+      });
+      if (nameAr === undefined && nameEn === undefined && salePrice === undefined && minStock === undefined) continue;
+      updates.push({
+        id: p.id,
+        code,
+        version: p.version,
+        before: { nameAr: p.nameAr, nameEn: p.nameEn, salePrice: p.salePrice.toFixed(2), minStock: p.minStock },
+        data: { nameAr, nameEn, salePrice, minStock: minStock === undefined ? undefined : Number(minStock) },
+      });
+    }
+    return { updates, ignored };
+  }
+
+  private async applyUpdate(tx: Prisma.TransactionClient, user: AuthUser, ctx: AuditContext, u: ProductUpdate) {
+    const { salePrice, ...fields } = u.data;
+    const price = salePrice === undefined ? undefined : new Prisma.Decimal(salePrice);
+    const res = await tx.product.updateMany({ where: { id: u.id, version: u.version }, data: { ...fields, salePrice: price, version: { increment: 1 } } });
+    if (res.count !== 1) throw new AppError('VERSION_MISMATCH', `تم تعديل الصنف ${u.code} من مستخدم آخر، أعد المعاينة`, HttpStatus.CONFLICT);
+    if (price) {
+      const variants = await tx.productVariant.findMany({ where: { productId: u.id, salePrice: null }, select: { id: true } });
+      await tx.priceHistory.createMany({
+        data: variants.map((v) => ({ variantId: v.id, oldPrice: new Prisma.Decimal(u.before.salePrice), newPrice: price, reason: 'استيراد من ملف', changedById: user.id })),
+      });
+    }
+    await this.audit.record(tx, ctx, {
+      action: price ? 'product.price_change' : 'product.update',
+      entityType: 'Product',
+      entityId: u.id,
+      before: u.before,
+      after: u.data,
+      reason: 'استيراد من ملف',
+    });
   }
 
   async preview(file: { buffer: Buffer; originalname: string }) {
@@ -265,10 +384,13 @@ export class ImportExportService {
     };
   }
 
-  /** All-or-nothing: either every product in the file is created, or none is. */
+  /** All-or-nothing: either every row of the file is applied, or none is. */
   async commit(user: AuthUser, ctx: AuditContext, file: { buffer: Buffer; originalname: string }) {
     const rows = await this.readRows(file);
-    const { payloads, issues, summary } = await this.build(rows);
+    const { payloads, updates, issues, summary } = await this.build(rows);
+    if (updates.some((u) => u.data.salePrice !== undefined) && !user.permissions.has('products.change_price')) {
+      throw new AppError('FORBIDDEN', 'ليس لديك صلاحية تغيير الأسعار', HttpStatus.FORBIDDEN);
+    }
     if (issues.length) {
       throw new AppError('IMPORT_INVALID', `الملف به ${issues.length} خطأ، راجع المعاينة`, HttpStatus.UNPROCESSABLE_ENTITY, { issues: issues.slice(0, 500) });
     }
@@ -277,6 +399,7 @@ export class ImportExportService {
         const catId = new Map<string, string>();
         const brandId = new Map<string, string>();
         const ids: string[] = [];
+        for (const u of updates) await this.applyUpdate(tx, user, ctx, u);
         for (const p of payloads) {
           const input = createProductSchema.parse(p.input);
           if (p.categoryName) {
@@ -312,7 +435,7 @@ export class ImportExportService {
       },
       { timeout: 600_000, maxWait: 20_000 },
     );
-    return { created: created.length, summary };
+    return { created: created.length, updated: updates.length, summary };
   }
 
   /** Export (R08). Cost columns only for users with products.view_cost. */
@@ -389,7 +512,8 @@ export class ImportExportService {
     const note = wb.addWorksheet('تعليمات');
     note.addRows([
       ['• كل صف = صنف، إلا إذا تكرر نفس "مجموعة الصنف" في أكثر من صف فتصبح متغيرات (ألوان/درجات/نكهات) لنفس الصنف.'],
-      ['• كود الصنف يُولد تلقائيًا بداية من 1000، ولا تكتبه.'],
+      ['• كود الصنف يُولد تلقائيًا بداية من 1000، ولا تكتبه للأصناف الجديدة.'],
+      ['• ملف التصدير ممكن يتعدل ويترفع تاني: الصفوف اللي فيها كود بتحدّث الاسم وسعر البيع والحد الأدنى فقط، والرصيد وسعر الشراء لا يتغيران من الملف.'],
       ['• أكثر من باركود في نفس الخانة: افصل بينها بعلامة |'],
       ['• "له صلاحية": نعم / لا. لو نعم ومعه رصيد بداية فرقم التشغيلة وتاريخ الصلاحية (YYYY-MM-DD) مطلوبان.'],
       ['• اكتب سعر البيع أو نسبة الربح (يُحسب الآخر تلقائيًا).'],

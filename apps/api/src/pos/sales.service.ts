@@ -525,7 +525,7 @@ export class SalesService {
     const userIds = [inv.createdById, inv.discountApprovedById, ...inv.edits.map((e) => e.createdById), ...inv.returns.map((r) => r.createdById)].filter((x): x is string => !!x);
     const users = new Map((await this.prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, displayName: true } })).map((u) => [u.id, u.displayName]));
     const returnedByItem = new Map<string, Prisma.Decimal>();
-    for (const r of inv.returns) for (const ri of r.items) returnedByItem.set(ri.salesItemId, (returnedByItem.get(ri.salesItemId) ?? D(0)).plus(ri.refundAmount));
+    for (const r of inv.returns) for (const ri of r.items) if (ri.salesItemId) returnedByItem.set(ri.salesItemId, (returnedByItem.get(ri.salesItemId) ?? D(0)).plus(ri.refundAmount));
     const salesperson = inv.salespersonId ? await this.prisma.employee.findUnique({ where: { id: inv.salespersonId }, select: { name: true } }) : null;
     return {
       ...inv,

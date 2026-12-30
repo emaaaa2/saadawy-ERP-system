@@ -311,6 +311,103 @@ describe('point of sale', () => {
       expect(Number(all.body.totals.refund)).toBeGreaterThan(0);
     });
 
+    describe('by item code', () => {
+      const approve = async () => (await owner.post('/auth/approve-override', { username: OWNER.username, password: OWNER.password, permission: 'sales.return.create' })).body.token as string;
+      const without = (c: Client, body: object, key = randomUUID()) => c.post('/returns/without-invoice', body).set('X-Device-Id', deviceId).set('Idempotency-Key', key);
+
+      let clerk: Client;
+      let lost: string; // an item with stock of its own
+      beforeAll(async () => {
+        clerk = await makeUser('clerk2', 'CASHIER');
+        const p = await owner.post('/products', { nameAr: 'ماسكرا', purchaseCost: '50', salePrice: '100', maxDiscountPercent: '50', variants: [{ barcodes: ['5000000000777'], openingStock: [{ quantity: 10 }] }] });
+        lost = p.body.variants[0].id;
+      });
+
+      it('finds the invoices an item can still be returned from, by barcode or item number, with what was paid', async () => {
+        const sale = await at(owner).sell({ lines: [{ variantId: lost, quantity: 2 }], invoiceDiscount: { type: 'AMOUNT', value: '20' }, payments: [cash('180')] });
+        expect(sale.status, JSON.stringify(sale.body)).toBe(201);
+        const r = await owner.get('/returns/by-item?code=5000000000777');
+        expect(r.status, JSON.stringify(r.body)).toBe(200);
+        expect(r.body.items).toHaveLength(1);
+        expect(r.body.sales[0]).toMatchObject({ invoiceId: sale.body.id, variantId: lost, sold: 2, returnable: 2, unitPaid: '90.00' });
+        const byCode = await owner.get(`/returns/by-item?code=${r.body.items[0].code}`);
+        expect(byCode.body).toEqual(r.body);
+        expect((await owner.get('/returns/by-item?code=nothing')).body).toEqual({ items: [], sales: [], moreSales: false });
+        await owner.post(`/invoices/${sale.body.id}/cancel`, { reason: 'تنظيف' }).set('X-Device-Id', deviceId);
+        expect((await owner.get('/returns/by-item?code=5000000000777')).body.sales.map((s: { invoiceId: string }) => s.invoiceId)).not.toContain(sale.body.id);
+      });
+
+      it('without an invoice: refused without approval even for the owner; one approval works once', async () => {
+        const body = { lines: [{ variantId: lost, quantity: 2 }], reason: 'الإيصال ضايع', customerName: 'سارة', customerPhone: '01099998888' };
+        const no = await without(owner, body);
+        expect(no.status).toBe(403);
+        expect(no.body.error.code).toBe('RETURN_APPROVAL_REQUIRED');
+        const boxBefore = Number(await boxBalance());
+        const stockBefore = await onHand(lost);
+        const token = await approve();
+        const key = randomUUID();
+        const r = await without(clerk, { ...body, approvalToken: token }, key);
+        expect(r.status, JSON.stringify(r.body)).toBe(201);
+        expect(r.body).toMatchObject({ refundTotal: '200.00', cashRefund: '200.00', voucherCode: null });
+        expect(await onHand(lost)).toBe(stockBefore + 2);
+        expect(Number(await boxBalance())).toBeCloseTo(boxBefore - 200, 2);
+        await expectBooksReconcile();
+        // The same request again is the same return; another return needs another approval.
+        expect((await without(clerk, { ...body, approvalToken: token }, key)).body.number).toBe(r.body.number);
+        expect((await without(clerk, { ...body, approvalToken: token })).status).toBe(403);
+        expect(await onHand(lost)).toBe(stockBefore + 2);
+
+        const list = await owner.get('/returns?kind=NO_INVOICE');
+        expect(list.body.total).toBe(1);
+        expect(list.body.items[0]).toMatchObject({ number: r.body.number, kind: 'NO_INVOICE', invoice: null, customerName: 'سارة', pieces: 2, itemNames: ['ماسكرا'] });
+        expect((await owner.get('/returns?q=01099998888')).body.total).toBe(1);
+        expect((await owner.get('/returns?kind=PARTIAL')).body.items.every((x: { invoice: unknown }) => x.invoice)).toBe(true);
+        expect((await clerk.get('/returns')).body.items.some((x: { kind: string }) => x.kind === 'NO_INVOICE')).toBe(true);
+        expect((await owner.get(`/returns/${r.body.id}`)).status).toBe(200);
+      });
+
+      it('damaged goods become a loss; a voucher can replace the money', async () => {
+        const stockBefore = await onHand(v.b);
+        const boxBefore = await boxBalance();
+        const loss = Number(await accountBalance(prisma, ACCOUNTS.INVENTORY_LOSSES));
+        const r = await without(owner, { lines: [{ variantId: v.b, quantity: 1, condition: 'DAMAGED' }], reason: 'مكسور', voucherExpiresAt: '2099-12-31', approvalToken: await approve() });
+        expect(r.status, JSON.stringify(r.body)).toBe(201);
+        expect(r.body).toMatchObject({ cashRefund: '0.00', voucherRefund: '150.00' });
+        expect(r.body.voucherCode).toMatch(/^SV-/);
+        expect(await onHand(v.b)).toBe(stockBefore);
+        expect(await boxBalance()).toBe(boxBefore);
+        expect(Number(await accountBalance(prisma, ACCOUNTS.INVENTORY_LOSSES))).toBeCloseTo(loss + 90, 2);
+        await expectBooksReconcile();
+      });
+
+      it('an item with no cost yet is refused and leaves nothing behind; the approval still works after the refusal', async () => {
+        const p = await owner.post('/products', { nameAr: 'من غير تكلفة', salePrice: '40', variants: [{}] });
+        const token = await approve();
+        const before = await prisma.return.count();
+        const r = await without(owner, { lines: [{ variantId: p.body.variants[0].id, quantity: 1 }], reason: 'تجربة', approvalToken: token });
+        expect(r.status, JSON.stringify(r.body)).toBe(409);
+        expect(r.body.error.code).toBe('NO_COST');
+        expect(await prisma.return.count()).toBe(before);
+        expect((await without(owner, { lines: [{ variantId: v.b, quantity: 1 }], reason: 'تجربة', approvalToken: token })).status).toBe(201);
+      });
+
+      it('sales reports count returns without an invoice', async () => {
+        const to = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+        const from = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+        const total = Number((await prisma.return.aggregate({ _sum: { refundTotal: true } }))._sum.refundTotal);
+        for (const [key, col] of [['sales.daily', 'returns'], ['sales.byProduct', 'returns'], ['sales.byCashier', 'returns'], ['sales.returns', 'refund']] as const) {
+          const r = await owner.get(`/reports/${key}?from=${from}&to=${to}`);
+          expect(r.status, JSON.stringify(r.body)).toBe(200);
+          expect((r.body.rows as Record<string, string>[]).reduce((a, x) => a + Number(x[col]), 0), key).toBeCloseTo(total, 2);
+        }
+      });
+
+      it('the database refuses a return without an invoice that nobody approved', async () => {
+        const some = await prisma.return.findFirstOrThrow({ where: { invoiceId: null } });
+        await expect(prisma.return.create({ data: { ...some, id: randomUUID(), number: 'X-1', idempotencyKey: randomUUID(), approvedById: null } })).rejects.toThrow(/returns_without_invoice_approved/);
+      });
+    });
+
     it('returns and payments are immutable', async () => {
       await expect(prisma.$executeRawUnsafe(`UPDATE returns SET reason = 'x'`)).rejects.toThrow(/append-only/);
       await expect(prisma.$executeRawUnsafe(`DELETE FROM payments`)).rejects.toThrow(/append-only/);

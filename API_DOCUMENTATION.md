@@ -217,6 +217,8 @@ X-CSRF-Token: …
 | POST | `/invoices/:id/printed` | `sales.invoice.view` | إعادة الطباعة تُسجل |
 | POST | `/invoices/:id/cancel` `{reason, refundMethodId?, approvalToken?}` | `sales.invoice.cancel` أو موافقة | مرتجع كامل + حالة ملغاة |
 | POST | `/returns` `{invoiceId, lines[{salesItemId, quantity, condition}], reason, refundMethodId?, exchange?{lines, payments}, approvalToken?}` | `sales.return.create` أو موافقة | `OVER_RETURN` 409 · `INSUFFICIENT_FUNDS` |
+| POST | `/returns/without-invoice` `{lines[{variantId, quantity, condition}], reason, customerName?, customerPhone?, refundMethodId?, voucherExpiresAt?, approvalToken}` | موافقة مشرف دايمًا | `RETURN_APPROVAL_REQUIRED` 403 · `NO_COST` 409 |
+| GET | `/returns/by-item?code=` | `sales.invoice.view` | الصنف والفواتير اللي ينفع يترجع منها |
 | GET | `/customers/search?q=` · POST `/customers/quick` | `sales.invoice.create` / `customers.manage` | |
 
 ## 8. المنفذ في المرحلة 11 (الخزن والحسابات والمصروفات) ✅

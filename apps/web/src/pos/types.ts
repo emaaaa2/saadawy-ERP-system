@@ -120,21 +120,25 @@ export interface Invoice {
 export const usePaymentMethods = () =>
   useQuery({ queryKey: ['payment-methods'], queryFn: ({ signal }) => api.get<PaymentMethod[]>('/pos/payment-methods', signal), staleTime: Infinity });
 
+export type ReceiptPart = { key: string; show: boolean };
+/** What the receipt prints, in order; the server keeps every list complete (see receipt-layout.ts in the API). */
+export type ReceiptFields = Record<'blocks' | 'header' | 'details' | 'columns' | 'summary', ReceiptPart[]>;
 export interface ReceiptSettings {
   paper: '80' | '58' | 'A4';
-  showLogo: boolean;
+  /** Printed width on the 80 mm roll. */
+  widthMm: number;
   header: string;
   footer: string;
-  showCashier: boolean;
   returnPolicy: string;
   qrLinkId: string | null;
   qrCaption: string;
+  fields: ReceiptFields;
 }
 
 /** Receipt settings with the address its QR code carries, loaded together so a receipt never prints before its code is ready. */
 export const useReceiptSettings = () =>
   useQuery({
-    queryKey: ['settings', 'printing.receipt'],
+    queryKey: ['settings', 'printing.receipt', 'layout'],
     queryFn: async ({ signal }) => {
       const { value } = await api.get<{ value: ReceiptSettings }>('/settings/printing.receipt', signal);
       // A receipt without its code is better than no receipt.

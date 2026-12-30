@@ -63,6 +63,31 @@ describe('settings & notifications', () => {
     await app?.close();
   });
 
+  it('receipt layout: old settings keep their switches; order and hidden parts are saved; the essentials stay', async () => {
+    // As saved before the layout existed.
+    await prisma.setting.create({ data: { key: 'printing.receipt', value: { paper: '80', showLogo: false, header: 'أهلًا', footer: 'شكرًا', showCashier: false, returnPolicy: '', qrLinkId: null, qrCaption: '' } } });
+    const old = (await owner.get('/settings/printing.receipt')).body.value;
+    type Parts = { key: string; show: boolean }[];
+    const part = (list: Parts, key: string) => list.find((p) => p.key === key)!;
+    expect(old).toMatchObject({ paper: '80', widthMm: 77, header: 'أهلًا' });
+    expect(part(old.fields.header, 'logo').show).toBe(false);
+    expect(part(old.fields.details, 'cashier').show).toBe(false);
+    expect(part(old.fields.header, 'name').show).toBe(true);
+
+    // Reordered, one part hidden, a required one "hidden", one unknown, one repeated, most missing.
+    const saved = await owner.put('/settings/printing.receipt', {
+      value: { ...old, widthMm: 75, fields: { ...old.fields, blocks: [{ key: 'due', show: false }, { key: 'summary', show: false }, { key: 'due', show: true }, { key: 'nope', show: true }] } },
+    });
+    expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+    const blocks = (await owner.get('/settings/printing.receipt')).body.value.fields.blocks as Parts;
+    expect(blocks.slice(0, 2)).toEqual([{ key: 'due', show: true }, { key: 'summary', show: false }]);
+    expect(blocks.map((b) => b.key).sort()).toEqual((old.fields.blocks as Parts).map((b) => b.key).sort());
+    expect((await owner.put('/settings/printing.receipt', { value: { ...old, widthMm: 95 } })).status).toBe(422);
+    const all = (await owner.get('/settings')).body.receipt;
+    expect(all.locked.columns).toEqual(['item', 'qty', 'total']);
+    expect(part(all.defaults.fields.header, 'logo').show).toBe(true);
+  });
+
   it('settings: 7 sections readable and editable only with settings.manage, validated and audited', async () => {
     const all = await owner.get('/settings');
     expect(all.status).toBe(200);

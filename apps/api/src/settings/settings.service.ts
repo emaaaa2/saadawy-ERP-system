@@ -8,6 +8,7 @@ import { AppError } from '../common/errors';
 import { notFound, parse, uuid } from '../common/validation';
 import { env } from '../config/env';
 import { PrismaService } from '../prisma/prisma.service';
+import { lockedReceiptParts, receiptDefaults, receiptSchema } from './receipt-layout';
 
 /**
  * Typed settings registry (R27). Values live in the `settings` table; anything not saved yet falls back to the
@@ -128,20 +129,7 @@ export const SETTINGS = {
       commission: { enabled: false },
     },
   },
-  'printing.receipt': {
-    schema: z.object({
-      paper: z.enum(['80', '58', 'A4']).default('80'),
-      showLogo: z.boolean().default(true),
-      header: z.string().max(300).default(''),
-      footer: z.string().max(300).default('شكرًا لزيارتكم'),
-      showCashier: z.boolean().default(true),
-      returnPolicy: z.string().max(300).default(''),
-      /** QR code printed at the foot of the receipt (see qr.service); null = none. */
-      qrLinkId: z.string().uuid().nullable().default(null),
-      qrCaption: z.string().max(100).default(''),
-    }),
-    default: { paper: '80' as const, showLogo: true, header: '', footer: 'شكرًا لزيارتكم', showCashier: true, returnPolicy: '', qrLinkId: null as string | null, qrCaption: '' },
-  },
+  'printing.receipt': { schema: receiptSchema, default: receiptDefaults },
   /** Public address that forwards printed QR codes (<base>/<slug>). Empty = codes carry the final address. Saved through PUT /qr-links/base, which tests it. */
   'qr.redirectBase': {
     schema: z.string().max(200),
@@ -217,7 +205,7 @@ export class SettingsService {
     const keys = Object.keys(SETTINGS) as SettingKey[];
     const values = Object.fromEntries(await Promise.all(keys.map(async (k) => [k, await this.get(k)] as const)));
     const branches = await this.prisma.branch.findMany({ orderBy: { code: 'asc' }, select: { id: true, code: true, nameAr: true, nameEn: true, address: true, phone: true, status: true } });
-    return { values, branches };
+    return { values, branches, receipt: { defaults: receiptDefaults(), locked: lockedReceiptParts } };
   }
 
   async set<K extends SettingKey>(key: K, value: unknown, ctx: ReturnType<typeof auditCtx>) {

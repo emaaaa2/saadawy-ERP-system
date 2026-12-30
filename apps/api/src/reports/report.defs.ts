@@ -17,7 +17,7 @@ const count = (key: string, ar: string, en: string) => col(key, ar, en, 'int', {
 /** Posted invoices whose posting time falls in the range (and branch). */
 const postedIn = (c: ReportContext, alias = Prisma.sql`i`) =>
   Prisma.sql`${alias}.status = 'POSTED' AND ${alias}."postedAt" >= ${c.start} AND ${alias}."postedAt" < ${c.end} ${c.branch(Prisma.sql`${alias}."branchId"`)}`;
-/** Returns made in the range (branch of the return, or of the invoice for old rows). */
+/** Returns made in the range (branch of the return, or of the invoice for old rows). LEFT JOIN si: a return may have no invoice. */
 const returnsIn = (c: ReportContext) =>
   Prisma.sql`r.status = 'POSTED' AND r."createdAt" >= ${c.start} AND r."createdAt" < ${c.end} ${c.branch(Prisma.sql`COALESCE(r."branchId", si."branchId")`)}`;
 
@@ -30,7 +30,7 @@ async function salesByProductKey(c: ReportContext, key: Prisma.Sql, label: Prism
     WHERE ${postedIn(c)} GROUP BY 1, 2`;
   const back = await c.tx.$queryRaw<{ id: string | null; label: string | null; qty: bigint; refund: Prisma.Decimal; cost: Prisma.Decimal }[]>`
     SELECT ${key} AS id, ${label} AS label, SUM(ri.quantity)::bigint AS qty, SUM(ri."refundAmount") AS refund, SUM(ri.quantity * ri."unitCost") AS cost
-    FROM return_items ri JOIN returns r ON r.id = ri."returnId" JOIN sales_invoices si ON si.id = r."invoiceId"
+    FROM return_items ri JOIN returns r ON r.id = ri."returnId" LEFT JOIN sales_invoices si ON si.id = r."invoiceId"
     JOIN product_variants v ON v.id = ri."variantId" JOIN products p ON p.id = v."productId" ${joins}
     WHERE ${returnsIn(c)} GROUP BY 1, 2`;
   const map = new Map<string, { id: string | null; label: string | null; code: number | null; qty: number; rqty: number; net: Prisma.Decimal; ret: Prisma.Decimal; cost: Prisma.Decimal }>();
@@ -82,7 +82,7 @@ export async function dailySales(c: ReportContext) {
     FROM sales_invoices i WHERE ${postedIn(c)} GROUP BY 1`;
   const back = await c.tx.$queryRaw<{ d: Date; ret: Prisma.Decimal; cost: Prisma.Decimal }[]>`
     SELECT (r."createdAt" AT TIME ZONE ${TZ})::date AS d, SUM(r."refundTotal") AS ret, SUM(r."costReversal") AS cost
-    FROM returns r JOIN sales_invoices si ON si.id = r."invoiceId" WHERE ${returnsIn(c)} GROUP BY 1`;
+    FROM returns r LEFT JOIN sales_invoices si ON si.id = r."invoiceId" WHERE ${returnsIn(c)} GROUP BY 1`;
   const days = new Map<string, { invoices: number; gross: Prisma.Decimal; discounts: Prisma.Decimal; net: Prisma.Decimal; shipping: Prisma.Decimal; returns: Prisma.Decimal; cost: Prisma.Decimal }>();
   const day = (d: Date) => {
     const k = d.toISOString().slice(0, 10);
@@ -201,7 +201,7 @@ export const REPORTS: ReportDef[] = [
         FROM sales_invoices i JOIN users u ON u.id = i."createdById" WHERE ${postedIn(c)} AND i.channel = 'POS' GROUP BY 1, 2`;
       const back = await c.tx.$queryRaw<{ id: string; name: string; ret: Prisma.Decimal }[]>`
         SELECT u.id, u."displayName" AS name, SUM(r."refundTotal") AS ret
-        FROM returns r JOIN sales_invoices si ON si.id = r."invoiceId" JOIN users u ON u.id = r."createdById" WHERE ${returnsIn(c)} GROUP BY 1, 2`;
+        FROM returns r LEFT JOIN sales_invoices si ON si.id = r."invoiceId" JOIN users u ON u.id = r."createdById" WHERE ${returnsIn(c)} GROUP BY 1, 2`;
       const ids = [...new Set([...sold.map((s) => s.id), ...back.map((b) => b.id)])];
       return ids
         .map((id) => {
@@ -389,12 +389,12 @@ export const REPORTS: ReportDef[] = [
       money('exchange', 'استبدال', 'Exchange credit'),
     ],
     run: async (c) => {
-      const rows = await c.tx.$queryRaw<{ number: string; createdAt: Date; inv: string; invId: string; kind: string; reason: string; by: string; refund: Prisma.Decimal; cash: Prisma.Decimal; ex: Prisma.Decimal }[]>`
+      const rows = await c.tx.$queryRaw<{ number: string; createdAt: Date; inv: string | null; invId: string | null; kind: string; reason: string; by: string; refund: Prisma.Decimal; cash: Prisma.Decimal; ex: Prisma.Decimal }[]>`
         SELECT r.number, r."createdAt", si.number AS inv, si.id AS "invId", r.kind::text AS kind, r.reason, u."displayName" AS by, r."refundTotal" AS refund, r."cashRefund" AS cash, r."exchangeCredit" AS ex
-        FROM returns r JOIN sales_invoices si ON si.id = r."invoiceId" JOIN users u ON u.id = r."createdById"
+        FROM returns r LEFT JOIN sales_invoices si ON si.id = r."invoiceId" JOIN users u ON u.id = r."createdById"
         WHERE ${returnsIn(c)} ORDER BY r."createdAt" DESC LIMIT ${c.f.limit}`;
       const kinds: Record<string, string> = { FULL: 'مرتجع كامل', PARTIAL: 'مرتجع جزئي', EXCHANGE: 'استبدال' };
-      return rows.map((r) => ({ _link: `/invoices/${r.invId}`, number: r.number, createdAt: r.createdAt.toISOString(), invoice: r.inv, kind: kinds[r.kind] ?? r.kind, reason: r.reason, by: r.by, refund: m(r.refund), cash: m(r.cash), exchange: m(r.ex) }));
+      return rows.map((r) => ({ _link: r.invId ? `/invoices/${r.invId}` : null, number: r.number, createdAt: r.createdAt.toISOString(), invoice: r.inv ?? '—', kind: r.invId ? (kinds[r.kind] ?? r.kind) : 'من غير فاتورة', reason: r.reason, by: r.by, refund: m(r.refund), cash: m(r.cash), exchange: m(r.ex) }));
     },
   },
   {
